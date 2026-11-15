@@ -23,6 +23,8 @@ landed on `main`. Commit hashes are from this repo.
   reset it and dropped its pin.
 - Automatic recall no longer injects a page it already injected in the same session, until a
   compaction or a new session start. The recall event logs `repeats`.
+- `distill` takes daily logs before checkpoints. Per-turn checkpoints arrive faster than the
+  per-run limit (40), so they took every slot and daily logs waited until they expired.
 
 **Added**
 - `snapshot_global_index` (default `true`): set `false` to keep the global `context/MEMORY.md`
@@ -36,6 +38,9 @@ landed on `main`. Commit hashes are from this repo.
   `flags --dismiss "<fragment>"` keeps a line for good. One model call, only when the index changed.
 - The recall event logs `hybrid_miss` / `semantic_miss` (`not_running`, `timeout`, `error`) when
   the vector leg did not answer.
+- `distill_checkpoints` (default `true`): set `false` to distill daily logs only.
+- `recall_own_learned_min_score` (default `0`, off): automatic recall skips a `learned-*` page of
+  the session's own project that scores under it. Own daily logs and topic pages are not affected.
 
 - `./install.sh` supports one shared instructions file: when the Claude Code file imports (`@path`
   on its own line) a file that carries the memory block, it gets no block of its own, and one
@@ -44,6 +49,8 @@ landed on `main`. Commit hashes are from this repo.
 **Fixed**
 - A daemon reply that was not a JSON object, or a daemon that failed to start, could raise out of
   the prompt hook.
+- `mem expand` failed when a usage file was half-written, or was packed away while it scanned.
+  Those files are now skipped.
 
 ## v0.5.0 — 2026-11-09
 

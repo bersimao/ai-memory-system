@@ -222,13 +222,20 @@ def handle(memory, event):
         # ponytail: a page ONLY the vectors rank has no lexical score and is not judged here; the 87 were
         # all lexical openers. Measure fill slots on the weekly sheets before widening.
         cross, own = float(config.get('recall_cross_auto_min_score', 0)), []
+        # The session's OWN `learned-*` pages (unverified distilled candidates) get a floor too: on the
+        # weekly sheets, 12 injected `learned-*` rows scored under 10 and none helped; of the 10 at 10 or
+        # more, 3 did (2026-11-15). Opt-in `recall_own_learned_min_score`; 0 = off. Own daily logs stay.
+        own_learned = float(config.get('recall_own_learned_min_score', 0))
 
         def weak(hit):
-            if hit['score'] >= cross or hit['kind'] != 'project' or not (
-                    '/context/memory/' in hit['source'] or '/topics/learned-' in hit['source']):
+            learned = '/topics/learned-' in hit['source']
+            if hit['score'] >= max(cross, own_learned) or hit['kind'] != 'project' or not (
+                    '/context/memory/' in hit['source'] or learned):
                 return False
             own.append(own[0] if own else Path(memory.resolve(cwd)['relative']).name)  # resolved once, only if needed
-            return hit['project'] != own[0]
+            if hit['project'] != own[0]:
+                return hit['score'] < cross
+            return learned and hit['score'] < own_learned
         results = memory.search(prompt, cwd, scope, limit=30 if hybrid or plain or cross else limit,
                                 session=event.get('session_id'), min_terms=min_terms)
         dropped = {hit['source'] for hit in results['results'] if weak(hit)}

@@ -719,6 +719,14 @@ class Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'changed'):
             self.memory.expand(first['request_id'], hit['id'])
 
+    def test_expand_skips_torn_and_empty_usage_files(self):
+        usage = self.memory.state / 'usage'
+        usage.mkdir(parents=True, exist_ok=True)
+        (usage / 'torn.json').write_text('{"event": "sea')
+        (usage / 'null.json').write_text('null')
+        with self.assertRaisesRegex(ValueError, 'unknown request'):
+            self.memory.expand('0' * 32, 'x')
+
     # Hook tests that ask several prompts use a fresh session per prompt: one session skips a page it
     # was already shown (recall-seen), which is not what they test.
     def test_prompt_hook_does_not_need_remember_keyword(self):
@@ -884,6 +892,25 @@ class Tests(unittest.TestCase):
         self.assertEqual(seen(), [False, False, True, True])     # a curated topic and the own daily log stay
         self.memory.config['recall_cross_auto_min_score'] = 0.01
         self.assertEqual(seen(), [True, True, True, True])       # at or above the floor nothing is cut
+
+    def test_prompt_hook_floors_own_learned_pages(self):
+        # 2026-11-15: weekly sheets, 12 injected `learned-*` rows under 10, none helped.
+        pages = {self.ctx + '/topics/learned-2026-01.md': 'falcon heron osprey',
+                 self.ctx + '/memory/2026-01-01.md': 'walrus narwhal beluga',
+                 self.ctx + '/topics/birds.md': 'penguin puffin albatross',
+                 'projects/other/context/topics/learned-2026-01.md': 'zebra quokka lemur'}
+        for rel, words in pages.items():
+            atomic(self.memory.path(rel), words + ' notes\n')
+        self.memory.config['automatic_recall_scope'] = 'all'
+        ask = lambda prompt: hooks.handle(self.memory, {'hook_event_name': 'UserPromptSubmit', 'cwd': str(self.cwd), 'prompt': prompt, 'session_id': os.urandom(8).hex()})
+        seen = lambda: [rel in ask(words) for rel, words in pages.items()]
+        self.assertEqual(seen(), [True, True, True, True])       # off by default
+        self.memory.config['recall_own_learned_min_score'] = 1000
+        self.assertEqual(seen(), [False, True, True, True])      # own daily log, curated topic, other project's page stay
+        self.memory.config['recall_own_learned_min_score'] = 0.01
+        self.assertEqual(seen(), [True, True, True, True])       # at or above the floor nothing is cut
+        self.memory.config.update({'recall_own_learned_min_score': 0, 'recall_cross_auto_min_score': 1000})
+        self.assertEqual(seen(), [True, True, True, False])      # the cross floor alone never cuts an own page
 
     def test_prompt_hook_clips_only_the_rarest_terms(self):
         # 2026-09-28: a 36-term prompt matched a dozen common words and excerpt() kept one clip
@@ -1170,6 +1197,42 @@ class Tests(unittest.TestCase):
         self.assertIn('2026-01-02.md', err.getvalue())
         receipts = list((self.memory.state / 'extracted').glob('*.json'))
         self.assertEqual(len(receipts), 2)  # the failed source stays eligible for retry
+
+    def test_distill_takes_daily_logs_before_newer_checkpoints(self):
+        # Checkpoints arrive faster than the per-run limit; a daily log must not wait behind them.
+        import time as _time
+        log = self.root / self.ctx / 'memory' / '2026-01-01.md'
+        point = self.root / self.ctx / 'checkpoints' / 'session-a.md'
+        atomic(log, 'Daily log decision because it is measured and durable.\n')
+        atomic(point, 'Checkpoint decision because it is measured and durable.\n')
+        os.utime(log, (_time.time() - 86400 * 3,) * 2)
+        os.utime(point, (_time.time() - 86400 * 2,) * 2)  # newer than the log
+        calls = []
+
+        def fake(memory, source, instruction, schema=None):
+            calls.append(source)
+            return {'facts': []}
+        with patch.object(maintain, 'generate', side_effect=fake):
+            maintain.maintain(self.memory, 'distill')
+        self.assertEqual([c.split()[0] for c in calls], ['Daily', 'Checkpoint'])
+
+    def test_distill_checkpoints_can_be_turned_off(self):
+        import time as _time
+        log = self.root / self.ctx / 'memory' / '2026-01-01.md'
+        point = self.root / self.ctx / 'checkpoints' / 'session-a.md'
+        atomic(log, 'Daily log decision because it is measured and durable.\n')
+        atomic(point, 'Checkpoint decision because it is measured and durable.\n')
+        for p in (log, point):
+            os.utime(p, (_time.time() - 86400 * 2,) * 2)
+        self.memory.config['distill_checkpoints'] = False
+        calls = []
+
+        def fake(memory, source, instruction, schema=None):
+            calls.append(source)
+            return {'facts': []}
+        with patch.object(maintain, 'generate', side_effect=fake):
+            maintain.maintain(self.memory, 'distill')
+        self.assertEqual([c.split()[0] for c in calls], ['Daily'])
 
     def test_distill_skips_sources_still_changing_today(self):
         p = self.root / self.ctx / 'checkpoints' / 'session-today.md'

@@ -1598,8 +1598,12 @@ class Memory:
         if not re.fullmatch(r'[a-f0-9]{32}', request_id):
             raise ValueError('invalid request ID')
         for path in (self.state / 'usage').glob('*.json'):
-            event = json_read(path)
-            if event.get('event') != 'search' or event.get('request_id') != request_id:
+            try:
+                event = json_read(path)
+            except (ValueError, OSError):  # torn file: not this request, keep looking
+                continue
+            # None: the file was packed away between the glob and the read (pack_usage).
+            if not isinstance(event, dict) or event.get('event') != 'search' or event.get('request_id') != request_id:
                 continue
             hit = next((h for h in event['hits'] if h['id'] == result_id), None)
             if not hit:

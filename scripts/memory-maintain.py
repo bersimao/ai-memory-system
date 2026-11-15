@@ -305,7 +305,10 @@ def maintain(memory, mode, limit=40):
         if mode == 'backfill':
             sources = (ctx / 'transcripts').glob('*.md')
         else:
-            sources = [*(ctx / 'memory').glob('*.md'), *(ctx / 'checkpoints').glob('*.md')]
+            sources = [*(ctx / 'memory').glob('*.md')]
+            # Config `distill_checkpoints: false`: only daily logs are distilled (default keeps both).
+            if memory.config.get('distill_checkpoints', True):
+                sources += (ctx / 'checkpoints').glob('*.md')
         for path in sources:
             # Distill/backfill ship the source to a model: a symlink here would send an
             # outside file off the machine. The doctor reports what this skips.
@@ -327,7 +330,9 @@ def maintain(memory, mode, limit=40):
             candidates.append((mtime, ctx, path))
     # Newest first across ALL stores. Alphabetical store order spent all 41 distill
     # transactions up to 2026-09-17 on one store and never reached the others.
-    candidates.sort(key=lambda item: (-item[0], str(item[2])))
+    # Daily logs before checkpoints: per-turn checkpoints arrive at ~110 a day against a limit of 40,
+    # so they took every slot and 105 of 111 daily logs were never distilled (2026-11-15).
+    candidates.sort(key=lambda item: (item[2].parent.name == 'checkpoints', -item[0], str(item[2])))
     processed, failures = 0, []
     for _, ctx, path in candidates:
         if processed >= limit:
