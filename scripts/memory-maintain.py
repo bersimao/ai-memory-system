@@ -226,6 +226,39 @@ FACTS_PROMPT = ('Return {"facts":[{"text":"...","quote":"..."}]}. Extract only k
 QUOTA = re.compile(r'cc_cli_limit_message|spend limit|usage limit|limit.{0,80}(resets|will reset|reset at)', re.I | re.S)
 
 
+# One model call reads at most this much. A busy day's transcript runs 190-250k characters (38 such
+# days in 35, 2026-11-15): skipped whole, those days never got a daily log.
+SOURCE_CHARS = 180000
+
+
+def source_parts(source, size=SOURCE_CHARS):
+    """`source` as whole lines in the FEWEST parts of at most `size` characters; None only when one line
+    alone is longer than `size`. Filling each part to `size` gives that minimum. The parts are evened
+    out only when that costs no extra part: closing at an even share can strand a short part before a
+    long line, and a day that fits the part limit was then refused (Codex reviews, 2026-11-15)."""
+    if len(source) <= size:
+        return [source]
+    lines = source.splitlines(True)
+    if any(len(line) > size for line in lines):
+        return None
+
+    def pack(share):
+        """Parts closed once they reach `share`, and always before they would pass `size`."""
+        parts, current = [], ''
+        for line in lines:
+            if current and len(current) + len(line) > size:
+                parts.append(current)
+                current = ''
+            current += line
+            if len(current) >= share:
+                parts.append(current)
+                current = ''
+        return parts + [current] if current else parts
+    fewest = pack(size + 1)  # never closes early: each part is as full as whole lines allow
+    even = pack(-(-len(source) // len(fewest)))
+    return even if len(even) == len(fewest) else fewest
+
+
 def forget_old_seen(memory, days=14):
     """Per-session recall-seen lists (hooks/memory-lifecycle.py) of sessions idle for `days`."""
     cutoff, removed = dt.datetime.now().timestamp() - days * 86400, 0
@@ -338,9 +371,13 @@ def maintain(memory, mode, limit=40):
         if processed >= limit:
             break
         source = memory.read_stored(path)
-        if not source or len(source) > 180000:
-            if source:
-                print('Skipped oversized source; split/review required: ' + str(path), file=sys.stderr)
+        if not source:
+            continue
+        # Backfill summarizes a long day in parts (one call each), up to `backfill_max_parts` (4).
+        # Distill sources stay whole: a fact needs its quote checked against one source.
+        parts = source_parts(source) if mode == 'backfill' else ([source] if len(source) <= SOURCE_CHARS else None)
+        if parts is None or len(parts) > int(memory.config.get('backfill_max_parts', 4)):
+            print('Skipped oversized source; split/review required: ' + str(path), file=sys.stderr)
             continue
         receipt = memory.state / 'extracted' / (digest(mode + str(path)) + '.json')
         if json_read(receipt, {}).get('sha256') == digest(source):
@@ -352,16 +389,22 @@ def maintain(memory, mode, limit=40):
                 # Existing daily logs are never rewritten by background models.
                 if read(memory.path(target)):
                     continue
-                obj = generate(memory, source, SUMMARY_PROMPT, schema=SUMMARY_SCHEMA)
-                text = summary_markdown(obj['summary']) if isinstance(obj.get('summary'), str) else obj.get('summary')
-                if not isinstance(text, str):
-                    raise ValueError('invalid summary: not a string (' + type(text).__name__ + ')')
-                if not text.strip():
-                    raise ValueError('invalid summary: empty')
-                # Prompt target stays 6000; cap is 2x so a normal overshoot (haiku: 6085, 7179 on
-                # 2026-10-13) is kept instead of losing the day. Cap only rejects runaway output.
-                if len(text) > 12000:
-                    raise ValueError('invalid summary: ' + str(len(text)) + ' chars, cap 12000')
+                summaries = []
+                for number, part in enumerate(parts, 1):
+                    note = '' if len(parts) == 1 else (' The evidence is part %d of %d of one day: summarize only '
+                                                       'this part.' % (number, len(parts)))
+                    obj = generate(memory, part, SUMMARY_PROMPT + note, schema=SUMMARY_SCHEMA)
+                    text = summary_markdown(obj['summary']) if isinstance(obj.get('summary'), str) else obj.get('summary')
+                    if not isinstance(text, str):
+                        raise ValueError('invalid summary: not a string (' + type(text).__name__ + ')')
+                    if not text.strip():
+                        raise ValueError('invalid summary: empty')
+                    # Prompt target stays 6000; cap is 2x so a normal overshoot (haiku: 6085, 7179 on
+                    # 2026-10-13) is kept instead of losing the day. Cap only rejects runaway output.
+                    if len(text) > 12000:
+                        raise ValueError('invalid summary: ' + str(len(text)) + ' chars, cap 12000')
+                    summaries.append(text if len(parts) == 1 else '#### Part %d of %d\n\n%s' % (number, len(parts), text.strip()))
+                text = '\n\n'.join(summaries)
                 if memory.read_stored(path) != source:
                     raise ValueError('source changed during extraction')
                 result = memory.apply({'version': VERSION, 'changes': [memory.change(target,
@@ -370,8 +413,11 @@ def maintain(memory, mode, limit=40):
             else:
                 obj = generate(memory, source, FACTS_PROMPT, schema=FACTS_SCHEMA)
                 facts = obj.get('facts')
-                if not isinstance(facts, list) or len(facts) > 12:
+                if not isinstance(facts, list):
                     raise ValueError('invalid facts')
+                # Over the asked 12: keep the first 12. Rejecting the reply failed 8 daily logs in one
+                # run (2026-11-15); with no receipt they were retried, and paid for, every night.
+                facts = facts[:12]
                 if memory.read_stored(path) != source:
                     raise ValueError('source changed during extraction')
                 result = memory.facts(relative, facts)

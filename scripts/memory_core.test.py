@@ -1171,6 +1171,77 @@ class Tests(unittest.TestCase):
         for dropped in ('Invented.', 'Out of order.', 'Too short.'):
             self.assertNotIn(dropped, learned)
 
+    def test_backfill_summarizes_an_oversized_day_in_parts(self):
+        # 2026-11-15: 38 busy days (190-250k chars) were skipped whole and never got a daily log.
+        import contextlib, io
+        name = '2026-01-01.md'
+        lines = ['line %06d of the day, with some words to fill it up to a useful length.' % i for i in range(3200)]
+        source = '\n'.join(lines) + '\n'
+        self.assertGreater(len(source), 180000)
+        atomic(self.root / self.ctx / 'transcripts' / name, source)
+        calls = []
+
+        def fake(memory, part, instruction, schema=None):
+            calls.append((part, instruction))
+            return {'summary': '**Goal**: summary of call %d.' % len(calls)}
+        with patch.object(maintain, 'generate', side_effect=fake):
+            failures = maintain.maintain(self.memory, 'backfill')
+        self.assertEqual(failures, [])
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(''.join(part for part, _ in calls), source)          # nothing dropped, nothing twice
+        self.assertTrue(all(len(part) <= 180000 for part, _ in calls))
+        self.assertIn('part 1 of 2', calls[0][1])
+        log = read(self.root / self.ctx / 'memory' / name)
+        for expected in ('#### Part 1 of 2', 'summary of call 1.', '#### Part 2 of 2', 'summary of call 2.'):
+            self.assertIn(expected, log)
+        # Past `backfill_max_parts` the day is still skipped, and says so.
+        other = '2026-01-02.md'
+        atomic(self.root / self.ctx / 'transcripts' / other, source)
+        self.memory.config['backfill_max_parts'] = 1
+        err = io.StringIO()
+        with patch.object(maintain, 'generate', side_effect=fake), contextlib.redirect_stderr(err):
+            maintain.maintain(self.memory, 'backfill')
+        self.assertIn('oversized', err.getvalue())
+        self.assertIsNone(read(self.root / self.ctx / 'memory' / other))
+        self.assertEqual(len(calls), 2)
+
+    def test_source_parts_never_cuts_a_line_and_refuses_a_line_longer_than_a_part(self):
+        self.assertEqual(maintain.source_parts('short\n'), ['short\n'])
+        text = ''.join('row %04d\n' % i for i in range(100))
+        parts = maintain.source_parts(text, size=300)
+        self.assertEqual(''.join(parts), text)
+        self.assertTrue(all(part.endswith('\n') and len(part) <= 300 for part in parts))
+        self.assertIsNone(maintain.source_parts('x' * 1000 + '\n' + 'y\n', size=300))
+        # Text that fits must split, whatever the line lengths: an even share plus a long last line
+        # once overflowed the forced last part and the whole source was refused.
+        uneven = 'a' * 140 + '\n' + 'b' * 140 + '\n' + 'c' * 290 + '\n'
+        parts = maintain.source_parts(uneven, size=300)
+        self.assertEqual(''.join(parts), uneven)
+        self.assertTrue(all(len(part) <= 300 for part in parts))
+        # Fewest parts, always: an even share stranded `32` before `290` and made 4 parts of a text
+        # that fits in 3, which the part limit then refused.
+        stranded = ''.join(c * (n - 1) + '\n' for c, n in zip('abcde', (268, 32, 290, 10, 200)))
+        parts = maintain.source_parts(stranded, size=300)
+        self.assertEqual((len(parts), ''.join(parts)), (3, stranded))
+        import random
+        rng = random.Random(7)
+        for _ in range(300):  # never more parts than filling each one to the size
+            rows = [rng.choice('xyz') * rng.randint(0, 299) + '\n' for _ in range(rng.randint(2, 14))]
+            text, greedy, current = ''.join(rows), 1, 0
+            for row in rows:
+                if current and current + len(row) > 300:
+                    greedy, current = greedy + 1, 0
+                current += len(row)
+            parts = maintain.source_parts(text, size=300)
+            self.assertEqual(''.join(parts), text)
+            self.assertTrue(all(len(part) <= 300 for part in parts))
+            self.assertEqual(len(parts), 1 if len(text) <= 300 else greedy)
+        for n in range(301, 2000, 37):  # every length: lossless, whole lines, each part within the size
+            text = ''.join('%03d %s\n' % (i, 'z' * (i * 7 % 90)) for i in range(n // 20))
+            parts = maintain.source_parts(text, size=300)
+            self.assertEqual(''.join(parts), text)
+            self.assertTrue(all(len(part) <= 300 and part.endswith('\n') for part in parts))
+
     def test_distill_is_newest_first_and_one_bad_source_does_not_stop_the_batch(self):
         # Alphabetical store order spent every run on the home store (41/41
         # transactions); an exception in one source ended the run for all stores.
@@ -1215,6 +1286,23 @@ class Tests(unittest.TestCase):
         with patch.object(maintain, 'generate', side_effect=fake):
             maintain.maintain(self.memory, 'distill')
         self.assertEqual([c.split()[0] for c in calls], ['Daily', 'Checkpoint'])
+
+    def test_distill_keeps_the_first_12_facts_of_a_longer_reply(self):
+        # 2026-11-15: a reply with 13+ facts raised "invalid facts"; no receipt, so it was retried nightly.
+        import time as _time
+        log = self.root / self.ctx / 'memory' / '2026-01-01.md'
+        lines = ['Decision number %02d holds because it was measured twice.' % i for i in range(15)]
+        atomic(log, '\n'.join(lines) + '\n')
+        os.utime(log, (_time.time() - 86400 * 2,) * 2)
+        reply = {'facts': [{'text': 'Fact %02d is durable for the project.' % i, 'quote': lines[i]} for i in range(15)]}
+        with patch.object(maintain, 'generate', return_value=reply):
+            failures = maintain.maintain(self.memory, 'distill')
+        self.assertEqual(failures, [])
+        learned = read(next((self.root / self.ctx / 'topics').glob('learned-*.md')))
+        self.assertEqual(learned.count('- [candidate] '), 12)
+        self.assertIn('Fact 11 ', learned)
+        self.assertNotIn('Fact 12 ', learned)
+        self.assertEqual(len(list((self.memory.state / 'extracted').glob('*.json'))), 1)  # receipt written
 
     def test_distill_checkpoints_can_be_turned_off(self):
         import time as _time

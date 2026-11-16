@@ -39,6 +39,9 @@ landed on `main`. Commit hashes are from this repo.
 - The recall event logs `hybrid_miss` / `semantic_miss` (`not_running`, `timeout`, `error`) when
   the vector leg did not answer.
 - `distill_checkpoints` (default `true`): set `false` to distill daily logs only.
+- `backfill` summarizes a day whose transcript is over 180,000 characters in parts, one model call
+  each, joined in the daily log under `#### Part N of M`. Up to `backfill_max_parts` (4); a longer
+  day is still skipped with a message. Before, every such day was skipped and got no daily log.
 - `recall_own_learned_min_score` (default `0`, off): automatic recall skips a `learned-*` page of
   the session's own project that scores under it. Own daily logs and topic pages are not affected.
 
@@ -51,6 +54,8 @@ landed on `main`. Commit hashes are from this repo.
   the prompt hook.
 - `mem expand` failed when a usage file was half-written, or was packed away while it scanned.
   Those files are now skipped.
+- `distill` rejected a reply with more than 12 facts as invalid, so that source failed and was
+  retried on every run. It now keeps the first 12.
 
 ## v0.5.0 — 2026-11-09
 
