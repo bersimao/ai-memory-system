@@ -44,6 +44,11 @@ landed on `main`. Commit hashes are from this repo.
   day is still skipped with a message. Before, every such day was skipped and got no daily log.
 - `recall_own_learned_min_score` (default `0`, off): automatic recall skips a `learned-*` page of
   the session's own project that scores under it. Own daily logs and topic pages are not affected.
+- Resume note (Claude Code): `/clear` after a save command starts the new session with that save's
+  report, read from the old transcript (2 KB cap, middle cut and marked). The sessions are linked by
+  `CLAUDE_PID`; without that variable there is no note. Config: `resume_commands`
+  (`["save", "save-hl"]`, `[]` turns it off), `resume_max_prompts` (2 answered prompts after the
+  save), `resume_minutes` (120).
 
 - `./install.sh` supports one shared instructions file: when the Claude Code file imports (`@path`
   on its own line) a file that carries the memory block, it gets no block of its own, and one

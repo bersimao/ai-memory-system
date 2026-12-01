@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Small Claude/Codex adapters for the same local memory core."""
+from datetime import datetime
 from pathlib import Path
 import json
 import os
@@ -158,6 +159,91 @@ def forget_seen(memory, event):
             pass
 
 
+RESUME_BYTES = 2048
+TYPED_SKIP = ('Stop hook feedback', '<local-command', '<system-reminder')
+
+
+def live_session(memory, event):
+    """Remember which session this Claude Code process holds, and return the one it held before.
+    `/clear` opens a new session id in the SAME process, and the new transcript does not exist yet when
+    SessionStart runs, so the process id is the link (measured 2026-12-01). Parallel sessions are separate
+    processes. The session id check keeps out a child harness that inherited the variable (Codex)."""
+    pid = os.environ.get('CLAUDE_PID', '')
+    session = event.get('session_id')
+    if not pid.isdigit() or not session or os.environ.get('CLAUDE_CODE_SESSION_ID') != session:
+        return {}
+    folder = memory.state / 'live-sessions'
+    path = folder / (pid + '.json')
+    previous = json_read(path, {})
+    json_write(path, {'session': session, 'transcript': event.get('transcript_path')})
+    for old in folder.glob('*.json'):  # dead processes; a running one older than this only loses its note
+        if time.time() - old.stat().st_mtime > 7 * 86400:
+            old.unlink(missing_ok=True)
+    return previous if isinstance(previous, dict) else {}
+
+
+def typed_text(item):
+    content = item.get('message', {}).get('content', '')
+    if isinstance(content, list):
+        content = '\n'.join(b.get('text', '') for b in content if isinstance(b, dict) and b.get('type') == 'text')
+    return content.strip() if isinstance(content, str) else ''
+
+
+def resume_note(memory, previous):
+    """The save report of the session just cleared, so "about those pending items" works after `/clear`.
+    Read from the old transcript at clear time, not at Stop: the Stop hook runs before the final message
+    reaches the transcript (measured 2026-12-01). Nothing when that session did not end on a save command:
+    more than `resume_max_prompts` answered prompts after it, or a report older than `resume_minutes`."""
+    names = memory.config.get('resume_commands', ['save', 'save-hl'])
+    path = previous.get('transcript')
+    if not names or not path or not Path(path).is_file():
+        return ''
+    command = re.compile(r'(?:<command-message>[^<]*</command-message>\s*)?<command-name>/(?:'
+                         + '|'.join(map(re.escape, names)) + r')</command-name>')
+    turns, saved, boundary, waiting, prompts, stamp = [], False, False, False, 0, None
+    with open(path, encoding='utf-8', errors='replace') as stream:
+        for line in stream:
+            try:
+                item = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(item, dict) or item.get('isSidechain'):
+                continue
+            if item.get('type') == 'user':
+                text = typed_text(item)
+                if command.match(text):
+                    turns, saved, boundary, waiting, prompts, stamp = [], True, True, False, 0, None
+                elif text.startswith('Stop hook feedback'):
+                    boundary = True  # the next reply answers the hook: keep the report before it
+                elif text and not item.get('isMeta') and not text.startswith(TYPED_SKIP):
+                    boundary = waiting = True
+            elif saved and item.get('type') == 'assistant':
+                text = assistant_text(item).strip()
+                if not text:
+                    continue
+                if waiting:  # a local command (/model) has no reply and is not a new topic
+                    prompts, waiting = prompts + 1, False
+                if boundary:
+                    turns.append(text)
+                else:
+                    turns[-1] = text  # only the last message of a turn: the report, not the narration
+                boundary, stamp = False, item.get('timestamp') or stamp
+    if not turns or prompts > int(memory.config.get('resume_max_prompts', 2)):
+        return ''
+    age = time.time() - datetime.fromisoformat((stamp or '1970-01-01T00:00:00Z').replace('Z', '+00:00')).timestamp()
+    if age > 60 * float(memory.config.get('resume_minutes', 120)):
+        return ''
+    text = redact('\n\n'.join(turns))
+    raw = text.encode()
+    if len(raw) > RESUME_BYTES:  # saved pages open the report, pending items close it: cut the middle
+        half = RESUME_BYTES // 2
+        text = (raw[:half].decode(errors='ignore') + '\n[... cut; the saved pages hold the rest ...]\n'
+                + raw[-half:].decode(errors='ignore'))
+    return ('\n[resume note: save report of the session just cleared in this terminal]\n'
+            'Unverified; may not be the topic of the next prompt. If it is, open the saved pages it names '
+            '(under ' + str(memory.root) + ') before answering.\n' + text + '\n')
+
+
 def hybrid_pick(lexical, vector, limit):
     """[(hit, from_vector)]: the lexical #1 opened the gate and keeps its slot; the others by RRF of the
     lexical and vector rankings. Bench through the hook 2026-09-28, 2,000-byte budget: long prompts 10 -> 13
@@ -177,6 +263,10 @@ def handle(memory, event):
     cwd = event.get('cwd', os.getcwd())
     if spawned_by_claude_code(event):
         return ''
+    # deliver's reviewer and Codex gate judge the same diff independently. The startup snapshot carried the
+    # reviewer's checkpoint (its verdict) into the gate, which returned the same four findings (2026-12-01).
+    if os.environ.get('DELIVER_ROLE') in ('review', 'gate'):
+        return ''
     if kind == 'SessionStart':
         forget_seen(memory, event)  # startup, resume, /clear or compact: the context holds none of it now
         result = memory.snapshot(cwd, int(memory.config.get('snapshot_bytes', 8000)),
@@ -184,7 +274,13 @@ def handle(memory, event):
         session = digest(event.get('session_id', 'unknown'))[:24]
         json_write(memory.state / 'snapshots' / (session + '.json'), result['manifest'])
         memory.register(cwd)
-        return result['text']
+        try:
+            previous = live_session(memory, event)
+            note = resume_note(memory, previous) if event.get('source') == 'clear' else ''
+        except Exception as error:  # the note is a convenience: it never costs the snapshot
+            print('resume note failed: %s' % error, file=sys.stderr)
+            note = ''
+        return result['text'] + note
     if kind == 'UserPromptSubmit':
         started = time.monotonic()
         prompt = event.get('prompt', '')

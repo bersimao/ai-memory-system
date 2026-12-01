@@ -545,6 +545,81 @@ class Tests(unittest.TestCase):
         omitted = self.memory.snapshot(self.cwd, checkpoint=False)['manifest']['omitted']
         self.assertTrue(any('/checkpoints/' in o['source'] for o in omitted))
 
+    def clear_after(self, items, pid='4242', clear_pid=None, env=None, start=True):
+        """Start session `old` in process `pid`, write its transcript, then /clear into `new`."""
+        from datetime import datetime, timezone
+        stamp = datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')
+        path = self.root / 'old-session.jsonl'
+        rows = []
+        for role, text, *extra in items:
+            rows.append(json.dumps({'type': role, 'timestamp': stamp, 'message': {'role': role, 'content': text
+                        if role == 'user' else [{'type': 'text', 'text': text}]}, **(extra[0] if extra else {})}))
+        path.write_text('\n'.join(rows) + '\n{"partial')
+        def begin(session, source, process, transcript):
+            with patch.dict(os.environ, {'CLAUDE_PID': process, 'CLAUDE_CODE_SESSION_ID': session, **(env or {})}):
+                return hooks.handle(self.memory, {'hook_event_name': 'SessionStart', 'cwd': str(self.cwd), 'source': source,
+                                                  'session_id': session, 'transcript_path': str(transcript)})
+        if start:
+            begin('old', 'startup', pid, path)
+        return begin('new', 'clear', clear_pid or pid, self.root / 'new-session.jsonl')
+
+    SAVE = ('user', '<command-message>save</command-message>\n<command-name>/save</command-name>')
+    META = ('user', '# /save expansion', {'isMeta': True})
+    MARK = '[resume note:'
+
+    def test_clear_after_save_carries_the_report(self):
+        out = self.clear_after([('user', 'work'), ('assistant', 'BEFORE'), self.SAVE, self.META,
+                                ('assistant', 'NARRATION'), ('assistant', 'SAVED topics/x.md, pending t-49')])
+        self.assertIn(self.MARK, out)
+        self.assertIn('SAVED topics/x.md, pending t-49', out)
+        self.assertNotIn('BEFORE', out)
+        self.assertNotIn('NARRATION', out)
+
+    def test_plain_clear_and_quoted_command_carry_nothing(self):
+        for text in ('work', 'see this: <command-name>/save</command-name>'):
+            self.assertNotIn(self.MARK, self.clear_after([('user', text), ('assistant', 'REPLY')]))
+
+    def test_resume_note_belongs_to_one_process_and_one_clear(self):
+        items = [self.SAVE, ('assistant', 'SAVED')]
+        self.assertNotIn(self.MARK, self.clear_after(items, pid='1', clear_pid='2'))
+        self.assertIn(self.MARK, self.clear_after(items, pid='3'))
+        self.assertNotIn(self.MARK, self.clear_after(items, pid='3', start=False))  # second /clear
+        self.assertNotIn(self.MARK, self.clear_after(items, pid='4', env={'CLAUDE_CODE_SESSION_ID': 'parent'}))
+        self.assertNotIn(self.MARK, self.clear_after(items, pid='5', env={'DELIVER_ROLE': 'review'}))
+
+    def test_resume_note_keeps_commit_approval_and_drops_new_work(self):
+        turn = [('user', 'yes'), ('assistant', 'COMMITTED')]
+        out = self.clear_after([self.SAVE, ('assistant', 'SAVED')] + turn)
+        self.assertIn('SAVED', out)
+        self.assertIn('COMMITTED', out)
+        self.assertIn(self.MARK, self.clear_after([self.SAVE, ('assistant', 'SAVED')] + turn * 2))
+        self.assertNotIn(self.MARK, self.clear_after([self.SAVE, ('assistant', 'SAVED')] + turn * 3))
+        local = [('user', '<command-name>/model</command-name>')] * 5  # no reply: not new work
+        self.assertIn(self.MARK, self.clear_after([self.SAVE, ('assistant', 'SAVED')] + local))
+
+    def test_resume_note_survives_stop_hook_rounds(self):
+        rounds = [('user', 'Stop hook feedback:\nissue', {'isMeta': True}), ('assistant', 'Fixed: x')] * 4
+        out = self.clear_after([self.SAVE, ('assistant', 'SAVED')] + rounds)
+        self.assertIn('SAVED', out)
+
+    def test_resume_note_expires_is_bounded_and_redacted(self):
+        items = [self.SAVE, ('assistant', 'HEAD ' + 'á' * 9000 + ' TAIL')]
+        out = self.clear_after(items)
+        note = out[out.index(self.MARK):]
+        self.assertIn('HEAD', note)
+        self.assertIn('TAIL', note)
+        self.assertIn('cut;', note)
+        self.assertLess(len(note.encode()), hooks.RESUME_BYTES + 500)
+        secret = 'password=hunter2hunter2'
+        self.assertNotEqual(redact(secret), secret)
+        self.assertNotIn('hunter2', self.clear_after([self.SAVE, ('assistant', 'SAVED ' + secret)]))
+        self.memory.config['resume_minutes'] = -1
+        self.assertNotIn(self.MARK, self.clear_after(items))
+
+    def test_resume_note_failure_keeps_the_snapshot(self):
+        with patch.object(hooks, 'resume_note', side_effect=ValueError('boom')), patch('sys.stderr', io.StringIO()):
+            self.assertIn('Memory snapshot.', self.clear_after([self.SAVE, ('assistant', 'SAVED')]))
+
     def test_empty_store_proposes_same_folder_store_from_another_pc(self):
         # 2026-11-02: the hint and the registration lived in memory-inject.js, which no hook runs.
         other = 'projects/-home-other-work-repo/context/MEMORY.md'  # same folder name, another layout
