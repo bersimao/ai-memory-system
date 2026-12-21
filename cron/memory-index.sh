@@ -9,20 +9,21 @@
 set -uo pipefail
 # Same root rule as distill.sh: the script lives inside the memory root, an
 # explicit AI_MEMORY_HOME still wins.
-R="$(cd "$(dirname "$0")/.." && pwd)"  # code root: scripts, cron, logs
+R="$(cd "$(dirname "$0")/.." && pwd)"  # code root: scripts, cron
 eval "$(python3 "$R/scripts/memory-paths.py" --sh)" || exit 1  # memory root: AI_MEMORY_HOME
-LOG="$R/logs/cron.log"
-mkdir -p "$R/logs"
+LOG="$AI_MEMORY_HOME/logs/cron.log"
+mkdir -p "$AI_MEMORY_HOME/logs"
 # RAG plan T1.1/T1.3: generated pages + FTS5 sdk index.
 # A failure is logged and fails the run; it never skips the indexing below.
 # The two generators are not part of the public release, so a root with NEITHER skips
 # the sdk step. With only one of them the step still runs and fails: that is a broken
 # install, not a release without the SDK reference.
 pre_rc=0
-if [ -f "$R/cron/build-system-map.py" ] || [ -f "$R/scripts/sdk-to-md.py" ]; then
+SRC="${AI_MEMORY_SOURCES:-$R}"
+if [ -f "$SRC/cron/build-system-map.py" ] || [ -f "$SRC/scripts/sdk-to-md.py" ]; then
   {
-    /usr/bin/python3 "$R/cron/build-system-map.py" &&
-    /usr/bin/python3 "$R/scripts/sdk-to-md.py" "$AI_MEMORY_SOURCES" &&
+    /usr/bin/python3 "$SRC/cron/build-system-map.py" &&
+    /usr/bin/python3 "$SRC/scripts/sdk-to-md.py" "$AI_MEMORY_SOURCES" &&
     /usr/bin/python3 "$R/scripts/memory-index.py" --root "$AI_MEMORY_HOME" --collection sdk
   } >>"$LOG" 2>&1
   pre_rc=$?

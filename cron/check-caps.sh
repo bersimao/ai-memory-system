@@ -13,9 +13,10 @@
 # Called from distill.sh; safe to run standalone. Never edits memory files.
 set -uo pipefail
 
-LOG="$HOME/.claude/logs/cron.log"
 eval "$(python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/scripts/memory-paths.py" --sh)" || exit 1
 MEM_ROOT="$AI_MEMORY_HOME"  # memory_core.layout(): ~/.ai-memory in the split layout
+LOG="$MEM_ROOT/logs/cron.log"
+mkdir -p "$MEM_ROOT/logs"
 # Alerts go to ~/.claude/logs/alerts.log, never to the Obsidian INBOX; the
 # channel and the reason live in alert.sh. /end-of-day reads that log.
 . "$(dirname "${BASH_SOURCE[0]}")/alert.sh"

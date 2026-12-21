@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+unset AI_ALERT_LOG
 # Self-check for the per-store cap override: bash check-caps.test.sh
 #
 # The guarantee being protected: a malformed `.cap` must fall back to the

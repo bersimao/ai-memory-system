@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+unset AI_ALERT_LOG
 # distill.sh must raise an alert when maintenance fails, and must never let that
 # failure skip the backup. Regression for 2026-09-13/14: an extractor parse error
 # ended the script before backup-push, silently, two nights running.
