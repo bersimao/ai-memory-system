@@ -36,19 +36,24 @@ def answer(memory, request, search, vectors=None):
     # `mem search --semantic` asks here too (2026-10-11), so the CLI's own range applies: any
     # semantic collection, a skill domain, up to 50 hits. The hook sends none of the three.
     collection, domain = request.get('collection', 'curated'), request.get('domain')
-    if (not isinstance(query, str) or not query.strip() or scope not in ('project', 'all')
+    if (not isinstance(query, str) or not query.strip() or scope not in ('own', 'project', 'all')
             or collection not in ('curated', 'transcripts') or not 0 < limit <= (30 if vector else 50)):
         raise ValueError('invalid request')
+    if scope == 'own':
+        allowed = {memory.logical(path) for path, _, _ in
+                   memory.documents(request['cwd'], scope, domain, collection)}
     if vector and vectors is None:
         raise ValueError('vector mode needs semantic_engine sqlite')
     if vector:
         hits = vectors(memory, query, request['cwd'], scope, None, 'curated', limit)
     else:
         hits = asyncio.run(search(memory, query, request['cwd'], scope, domain, collection, limit))
+    if scope == 'own':
+        hits = [hit for hit in hits if hit['source'] in allowed]
     engine = 'vector' if vector else 'semantic'
     # `collection` is echoed so a caller can tell this process honoured it (one started from older
     # code ignores the field and answers from `curated`).
-    result = {'request_id': uuid.uuid4().hex, 'results': hits, 'engine': engine, 'collection': collection}
+    result = {'request_id': uuid.uuid4().hex, 'results': hits, 'engine': engine, 'collection': collection, 'scope': scope}
     if not request.get('log', True):  # the CLI logs the result it keeps, under its own engine label
         return result
     # Same event memory-search.py logs, so `mem expand` works on these hits.

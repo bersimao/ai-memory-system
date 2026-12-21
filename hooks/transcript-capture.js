@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
@@ -33,6 +34,35 @@ let input;
 try { input = JSON.parse(raw); } catch { process.exit(0); }
 
 const cwd = input.cwd || process.env.CLAUDE_PROJECT_DIR || '.';
+
+// Private sessions use the provider's history. Do not import their turns into
+// persistent project memory, even if the final event reports a different cwd.
+const { storeDir, LAYOUT, isUnder } = require('./project-store.js');
+if (typeof input.session_id === 'string' && input.session_id) {
+  const sessionKey = crypto.createHash('sha256').update(input.session_id).digest('hex').slice(0, 24);
+  const marker = path.join(LAYOUT.state, 'private-sessions', `${sessionKey}.json`);
+  try {
+    fs.statSync(marker);
+    process.exit(0);
+  } catch (e) {
+    if (e && e.code !== 'ENOENT') process.exit(0);
+  }
+}
+if (fs.existsSync(LAYOUT.config)) {
+  try {
+    const cfg = JSON.parse(fs.readFileSync(LAYOUT.config, 'utf8'));
+    if (cfg.automatic_private_workspace_root) {
+      const root = path.resolve(cfg.automatic_private_workspace_root.replace(/^~\//, require('os').homedir() + '/'));
+      const realRoot = fs.existsSync(root) ? fs.realpathSync(root) : root;
+      const lexicalCwd = path.resolve(cwd);
+      const markers = Object.entries(cfg.automatic_private_environment || {});
+      if (markers.some(([key, value]) => process.env[key] === value)
+          || isUnder(lexicalCwd, root)
+          || isUnder(lexicalCwd, realRoot)
+          || isUnder(fs.realpathSync(cwd), realRoot)) process.exit(0);
+    }
+  } catch { process.exit(0); }
+}
 
 const transcriptPath = input.transcript_path;
 if (!transcriptPath || !fs.existsSync(transcriptPath)) process.exit(0);
@@ -92,7 +122,6 @@ if (!lastAssistant) process.exit(0);
 // Same anchor as the SessionStart snapshot — the repo, not the cwd (see project-store.js).
 // Both hooks must land in the same store or the Stop hook writes transcripts the
 // next SessionStart will never read.
-const { storeDir } = require('./project-store.js');
 const { dir: projectDir } = storeDir(cwd, transcriptPath);
 
 const dir = path.join(projectDir, 'context', 'transcripts');

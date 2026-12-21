@@ -76,6 +76,25 @@ class SemanticDaemonTests(unittest.TestCase):
         result = daemon.answer(self.memory, {'query': 'retry key', 'cwd': str(self.cwd)}, self.fake_search)
         self.assertIn('persistida', self.memory.expand(result['request_id'], 'h1')['content'])
 
+    def test_private_daemon_filters_foreign_backend_hits_and_hook_requires_scope_ack(self):
+        self.memory.config.update({'automatic_private_workspace_root': str(self.cwd.parent),
+                                   'recall_hybrid': True, 'recall_semantic': True})
+        own = self.memory.resolve(self.cwd)['relative'] + '/context/MEMORY.md'
+        atomic(self.memory.path(own), 'Orchid beacon own-label\n')
+        prompt = 'remember Orchid beacon'
+        request = {'query': prompt, 'cwd': str(self.cwd), 'scope': 'own'}
+        for mode in ('vector', 'semantic'):
+            reply = daemon.answer(self.memory, {**request, 'mode': mode},
+                                  self.fake_search, self.fake_vectors)
+            self.assertEqual(reply['scope'], 'own')
+            self.assertEqual(reply['results'], [])
+        legacy_reply = {'results': self.fake_vectors(self.memory, prompt, self.cwd, 'all', None, 'curated', 30)}
+        with patch.object(hooks, 'semantic_recall', return_value=(legacy_reply, None)) as recall:
+            output = self.ask(prompt)
+        self.assertEqual([call.args[1]['scope'] for call in recall.call_args_list], ['own', 'own'])
+        self.assertIn('own-label', output)
+        self.assertNotIn(self.other, output)
+
     def test_cue_prompt_gets_semantic_hit_and_plain_prompt_does_not_ask(self):
         self.memory.config.update({'automatic_recall_scope': 'all', 'recall_semantic': True, 'recall_min_score': 1000})
         self.start(idle=1)

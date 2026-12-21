@@ -43,6 +43,109 @@ class Tests(unittest.TestCase):
         self.rel = self.ctx + '/MEMORY.md'
         atomic(self.memory.path(self.rel), '# Context\nNever disable validation.\n')
 
+    def private_fixture(self):
+        parent = Path(self.tmp.name) / 'agents'
+        workspace = parent / 'agent-one'
+        nested = workspace / 'nested'
+        (nested / '.git').mkdir(parents=True)
+        (workspace / '.git').mkdir()
+        self.memory.config.update({'automatic_private_workspace_root': str(parent),
+                                   'automatic_recall_scope': 'all', 'recall_limit': 10,
+                                   'recall_bytes': 10000})
+        context = self.memory.resolve(workspace)['relative'] + '/context'
+        for source, label in [(context + '/MEMORY.md', 'own-secret'),
+                              (context + '/checkpoints/old.md', 'checkpoint-secret'),
+                              (self.rel, 'desktop-secret'),
+                              ('projects/agent-two/context/MEMORY.md', 'sibling-secret'),
+                              ('context/MEMORY.md', 'global-secret'),
+                              ('context/USER.md', 'user-secret'),
+                              ('skills/sql/knowledge/guide.md', 'skill-secret'),
+                              (self.memory.resolve(nested)['relative'] + '/context/MEMORY.md', 'nested-secret')]:
+            atomic(self.memory.locate(source), 'Orchid beacon ' + label + '\n')
+        return workspace, nested
+
+    def test_private_hook_excludes_shared_recall_and_snapshot_after_desktop_cache(self):
+        _, nested = self.private_fixture()
+        prompt = {'hook_event_name': 'UserPromptSubmit', 'prompt': 'Orchid beacon'}
+        desktop = hooks.handle(self.memory, {**prompt, 'cwd': str(self.cwd), 'session_id': 'desktop'})
+        for label in ('desktop-secret', 'sibling-secret', 'global-secret', 'user-secret', 'skill-secret', 'nested-secret'):
+            self.assertIn(label, desktop)
+        self.assertTrue((self.memory.state / 'cache/search-tokens.json').is_file())
+        with patch.object(hooks, 'observe_recall') as observer:
+            output = hooks.handle(self.memory, {**prompt, 'cwd': str(nested), 'session_id': 'private'})
+            observer.assert_not_called()
+        self.assertIn('own-secret', output)
+        snapshot = hooks.handle(self.memory, {'hook_event_name': 'SessionStart', 'source': 'clear',
+                                              'cwd': str(nested), 'session_id': 'private'})
+        self.assertIn('own-secret', snapshot)
+        for label in ('desktop-secret', 'sibling-secret', 'global-secret', 'user-secret',
+                      'skill-secret', 'nested-secret', 'checkpoint-secret'):
+            self.assertNotIn(label, output)
+            self.assertNotIn(label, snapshot)
+
+    def test_private_hook_rejects_workspace_escape_and_shared_binding(self):
+        workspace, nested = self.private_fixture()
+        event = {'hook_event_name': 'UserPromptSubmit', 'prompt': 'Orchid beacon'}
+        link = workspace / 'escape'
+        link.symlink_to(self.cwd, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, 'no dedicated workspace'):
+            hooks.handle(self.memory, {**event, 'cwd': str(link)})
+        self.memory.config['automatic_private_environment'] = {'PRIVATE_RUNTIME': 'yes'}
+        with patch.dict(os.environ, {'PRIVATE_RUNTIME': 'yes'}):
+            with self.assertRaisesRegex(ValueError, 'no dedicated workspace'):
+                hooks.handle(self.memory, {**event, 'cwd': str(self.cwd)})
+        with patch.object(self.memory, 'resolve', return_value=self.memory.resolve(self.cwd)):
+            with self.assertRaisesRegex(ValueError, 'shared store'):
+                hooks.handle(self.memory, {**event, 'cwd': str(nested)})
+        invalid = workspace.with_name('agent.one')
+        invalid.mkdir()
+        with self.assertRaisesRegex(ValueError, 'invalid private workspace name'):
+            hooks.handle(self.memory, {**event, 'cwd': str(invalid)})
+
+    def test_private_hook_skips_checkpoint_capture(self):
+        _, nested = self.private_fixture()
+        with patch.object(hooks, 'capture') as capture:
+            for kind in ('Stop', 'PreCompact', 'SessionEnd'):
+                hooks.handle(self.memory, {'cwd': str(nested), 'hook_event_name': kind, 'session_id': 'own'})
+            capture.assert_not_called()
+            hooks.handle(self.memory, {'cwd': str(self.cwd), 'hook_event_name': 'Stop', 'session_id': 'desktop'})
+            capture.assert_called_once()
+
+    def test_private_session_rejects_cwd_change_to_desktop_or_sibling(self):
+        workspace, nested = self.private_fixture()
+        sibling = workspace.with_name('agent-two')
+        (sibling / '.git').mkdir(parents=True)
+        hooks.handle(self.memory, {'hook_event_name': 'SessionStart', 'source': 'startup',
+                                   'cwd': str(nested), 'session_id': 'pinned-priv'})
+        for bad_cwd in (self.cwd, sibling):
+            for ev in ({'hook_event_name': 'UserPromptSubmit', 'prompt': 'Orchid beacon'},
+                       {'hook_event_name': 'Stop'}):
+                with self.assertRaisesRegex(ValueError, 'changed workspace'):
+                    hooks.handle(self.memory, {**ev, 'cwd': str(bad_cwd), 'session_id': 'pinned-priv'})
+        invalid = workspace.with_name('agent.bad')
+        invalid.mkdir()
+        with self.assertRaisesRegex(ValueError, 'invalid private workspace name'):
+            hooks.handle(self.memory, {'hook_event_name': 'SessionStart', 'cwd': str(invalid), 'session_id': 'bad-priv'})
+        with self.assertRaisesRegex(ValueError, 'private session blocked'):
+            hooks.handle(self.memory, {'hook_event_name': 'UserPromptSubmit', 'prompt': 'Orchid beacon',
+                                       'cwd': str(self.cwd), 'session_id': 'bad-priv'})
+
+    def test_private_workspace_symlinked_parent_rejects_escape_and_sibling_link(self):
+        workspace, _ = self.private_fixture()
+        real_parent = workspace.parent
+        alias_parent = Path(self.tmp.name) / 'agents-alias'
+        alias_parent.symlink_to(real_parent, target_is_directory=True)
+        self.memory.config['automatic_private_workspace_root'] = str(alias_parent)
+        sibling = real_parent / 'agent-two'
+        sibling.mkdir()
+        (workspace / 'to-sibling').symlink_to(sibling, target_is_directory=True)
+        (workspace / 'to-desktop').symlink_to(self.cwd, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, 'changed through a link'):
+            self.memory.private_workspace(alias_parent / 'agent-one' / 'to-sibling')
+        with self.assertRaisesRegex(ValueError, 'no dedicated workspace'):
+            self.memory.private_workspace(alias_parent / 'agent-one' / 'to-desktop')
+        self.assertEqual(self.memory.private_workspace(alias_parent / 'agent-one'), workspace.resolve())
+
     def apply(self, change, reviewed=False):
         return self.memory.apply({'version': VERSION, 'changes': [change]}, reviewed)
 
@@ -1675,6 +1778,18 @@ class SqliteEngineTests(unittest.TestCase):
             self.memory, 'validation', str(self.cwd), scope, None, 'curated', 5, stub)]
         self.assertEqual(search('project'), [self.rel])     # the better-matching private page never shows
         self.assertEqual(set(search('all')), {self.rel, self.other})
+
+    def test_private_search_excludes_cached_foreign_vectors(self):
+        workspace, nested = Tests.private_fixture(self)
+        source = self.memory.resolve(workspace)['relative'] + '/context/MEMORY.md'
+        self.memory.index_collection('curated')
+        stub = StubEmbedder()
+        self.semantic.index_vectors(self.memory, 'curated', stub)
+        for search in (self.semantic.vector_hits, self.semantic.search_sqlite):
+            shared = search(self.memory, 'Orchid beacon', str(self.cwd), 'all', None, 'curated', 10, stub)
+            self.assertIn('context/MEMORY.md', {hit['source'] for hit in shared})
+            private = search(self.memory, 'Orchid beacon', str(nested), 'own', None, 'curated', 10, stub)
+            self.assertEqual([hit['source'] for hit in private], [source])
 
     def test_vector_hits_carry_the_salience_labels(self):
         stub = StubEmbedder()

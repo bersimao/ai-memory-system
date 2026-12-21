@@ -114,6 +114,32 @@ fs.rmSync(tmp, { recursive: true, force: true });
   fs.writeFileSync(path.join(wt, '.git'), `gitdir: ${path.join(repo, '.git', 'worktrees', 'wt')}\n`);
   assert.strictEqual(run(`p.originRemote(${JSON.stringify(wt)})`), 'github.com/example/demo');
 
+  // The separate transcript writer must respect private workspaces too.
+  const parent = path.join(home, 'bots');
+  const bot = path.join(parent, 'one');
+  fs.mkdirSync(bot, {recursive: true});
+  const log = path.join(home, 'session.jsonl');
+  fs.writeFileSync(log, JSON.stringify({type: 'assistant', message: {role: 'assistant', content: 'test reply'}}));
+  fs.writeFileSync(env.AI_MEMORY_CONFIG, JSON.stringify({home: mem, automatic_private_workspace_root: parent,
+    automatic_private_environment: {PRIVATE_RUNTIME: 'yes'}}));
+  const capture = (cwd, extra = {}, payload = {}) => execFileSync('node', [path.join(__dirname, 'transcript-capture.js')],
+    {env: {...env, ...extra}, input: JSON.stringify({cwd, transcript_path: log, ...payload})});
+  const captured = (cwd) => fs.existsSync(path.join(mem, 'projects', encodeProjectPath(cwd), 'context', 'transcripts'));
+  const desk = path.join(box, 'desk');
+  fs.mkdirSync(desk);
+  capture(bot);
+  capture(desk, {PRIVATE_RUNTIME: 'yes'});
+  // A private session that moved to a desktop cwd without env markers must still be skipped via state.
+  const crypto = require('crypto');
+  const privStateDir = path.join(mem, 'state', 'private-sessions');
+  fs.mkdirSync(privStateDir, {recursive: true});
+  const privKey = crypto.createHash('sha256').update('priv-session-1').digest('hex').slice(0, 24);
+  fs.writeFileSync(path.join(privStateDir, `${privKey}.json`), JSON.stringify({workspace: bot}));
+  capture(desk, {}, {session_id: 'priv-session-1'});
+  assert.ok(!captured(bot) && !captured(desk));
+  capture(desk);
+  assert.ok(captured(desk));
+
   // nothing was created under the other user's encoded names
   assert.deepStrictEqual(fs.readdirSync(path.join(mem, 'projects')).filter((n) => n.includes('otheruser')), []);
   fs.rmSync(box, { recursive: true, force: true });

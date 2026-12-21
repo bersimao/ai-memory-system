@@ -669,6 +669,40 @@ class Memory:
         self._stores[str(cwd)] = data
         return dict(data)
 
+    def private_workspace(self, cwd):
+        """Find the top-level workspace inside the configured private parent."""
+        option = self.config.get('automatic_private_workspace_root')
+        if not option:
+            return None
+        configured = Path(option).expanduser().absolute()
+        parent = configured.resolve()
+        path = Path(cwd).absolute()
+        real = path.resolve()
+        lexical_parents = (configured,) if configured == parent else (configured, parent)
+        if real.is_relative_to(parent) and real != parent:
+            workspace = parent / real.relative_to(parent).parts[0]
+            pattern = self.config.get('automatic_private_workspace_name', r'[a-zA-Z0-9-]+')
+            if not re.fullmatch(pattern, workspace.name):
+                raise ValueError('invalid private workspace name')
+            for base in lexical_parents:
+                if path.is_relative_to(base) and path.relative_to(base).parts[:1] != (workspace.name,):
+                    raise ValueError('private workspace changed through a link')
+            return workspace
+        markers = self.config.get('automatic_private_environment', {})
+        if real == parent or any(path.is_relative_to(base) for base in lexical_parents) or any(
+                os.environ.get(key) == value for key, value in markers.items()):
+            raise ValueError('private session has no dedicated workspace')
+        return None
+
+    def private_store(self, cwd):
+        workspace = self.private_workspace(cwd)
+        if workspace is None:
+            raise ValueError('private memory requires a dedicated workspace')
+        store = self.resolve(workspace)
+        if store['anchor']['dir'] != str(workspace) or store['identity'] not in ('path', 'new'):
+            raise ValueError('private workspace resolved to a shared store')
+        return store
+
     def change(self, relative, text, operation='append', reason='explicit memory write', evidence=None):
         old = read(self.path(relative))
         return {'path': relative, 'before_sha256': digest(old) if old is not None else None,
@@ -1326,6 +1360,12 @@ class Memory:
             return {'transaction': transaction, 'changed': [c['path'] for c in changes]}
 
     def roots(self, cwd, scope='project', domain=None, collection='curated'):
+        if scope == 'own':
+            if collection != 'curated' or domain is not None:
+                raise ValueError('private recall only searches curated project memory')
+            store = self.private_store(cwd)
+            path = self.root / store['relative']
+            return [(path / 'context', path.name, 'project')]
         if collection == 'sdk':
             return [(self.sources / 'references' / '_md', 'shared/sdk', 'sdk')]
         if scope not in ('all', 'project') or collection not in ('curated', 'transcripts', 'checkpoints'):
@@ -1409,6 +1449,12 @@ class Memory:
             print('search token cache not saved: %s' % error, file=sys.stderr)
 
     def search(self, query, cwd, scope='project', domain=None, limit=5, session=None, collection='curated', log=True, min_terms=1, origin=None):
+        if scope == 'own':
+            if collection != 'curated' or domain is not None:
+                raise ValueError('private recall only searches curated project memory')
+            cwd = self.private_workspace(cwd)
+            if cwd is None:
+                raise ValueError('private memory requires a dedicated workspace')
         if collection == 'sdk':
             return self.search_fts(query, limit, session, log)
         started = time.monotonic()
@@ -1418,7 +1464,7 @@ class Memory:
         own = self.own_context(cwd, collection)
         if terms:
             windows, df, n_docs = [], {}, 0
-            cache = self.token_cache() if collection == 'curated' else None
+            cache = self.token_cache() if collection == 'curated' and scope != 'own' else None
             for path, project, kind in self.documents(cwd, scope, domain, collection):
                 text = self.read_stored(path)
                 if not text:
@@ -1647,15 +1693,18 @@ class Memory:
                 latest = event
         return latest.get('refs', [])
 
-    def snapshot(self, cwd, budget=8000, checkpoint=True, startup=False):
+    def snapshot(self, cwd, budget=8000, checkpoint=True, startup=False, private=False):
         if budget < 512:
             raise ValueError('snapshot budget must be at least 512 bytes')
-        store = self.resolve(cwd)
+        store = self.private_store(cwd) if private else self.resolve(cwd)
         ctx = self.root / store['relative'] / 'context'
         today = dt.date.today()
-        candidates = [ctx / 'MEMORY.md', self.root / 'context/USER.md', self.root / 'context/MEMORY.md']
-        latest = sorted((ctx / 'checkpoints').glob('*.md'), key=lambda p: p.lstat().st_mtime, reverse=True)[:1]
-        candidates.extend(latest)
+        candidates = [ctx / 'MEMORY.md']
+        latest = []
+        if not private:
+            candidates.extend([self.root / 'context/USER.md', self.root / 'context/MEMORY.md'])
+            latest = sorted((ctx / 'checkpoints').glob('*.md'), key=lambda p: p.lstat().st_mtime, reverse=True)[:1]
+            candidates.extend(latest)
         # After /clear the newest checkpoint is the topic the user just cleared away
         # (2026-10-23): listed as omitted, still reachable through `mem search`.
         skip = set() if checkpoint else set(latest)
@@ -1669,7 +1718,7 @@ class Memory:
         suffix = '\nOmitted sources remain available through memory search; a missing excerpt does not imply absent memory.\n'
         output = bounded(prefix, 400)
         available = budget - len(output.encode()) - len(suffix.encode())
-        notes = self.startup_notes(store, startup)
+        notes = '' if private else self.startup_notes(store, startup)
         if notes and len(notes.encode()) <= available:
             output += notes
             available -= len(notes.encode())
