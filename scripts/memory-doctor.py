@@ -63,6 +63,19 @@ def symlinks(root):
     return sorted(found)
 
 
+# A page cut down to a "moved to X" note by hand: what a move without `mem move` leaves behind.
+MOVED = re.compile(r'\b(?:moved|movido)\b', re.IGNORECASE)
+
+
+def moved_stub(text):
+    """True for a page whose body (headings aside) is at most two lines saying it moved, and where.
+    Reported instead of orphan_page: the fix is `mem archive`, not a new index link."""
+    body = [line for line in text.splitlines() if line.strip() and not line.lstrip().startswith('#')]
+    joined = ' '.join(body)
+    # It must also say where to: a path or link. "The database moved to PostgreSQL." is a note, not a stub.
+    return 0 < len(body) <= 2 and bool(MOVED.search(joined)) and bool(re.search(r'\.md\b|\]\(|\S/\S|\bstore\b', joined))
+
+
 def orphans(root):
     """Pages no index reaches: written, but no session will ever be led to them.
     Walks links from the index roots; checkpoints and daily logs don't count as links.
@@ -135,7 +148,8 @@ def diagnose(memory):
     for path in symlinks(memory.root):
         report['issues'].append({'type': 'symlink_in_store', 'path': str(path)})
     for path in orphans(memory.root):
-        report['issues'].append({'type': 'orphan_page', 'path': str(path)})
+        report['issues'].append({'type': 'moved_stub' if moved_stub(memory.read_stored(path) or '') else 'orphan_page',
+                                 'path': str(path)})
     for path in (memory.state / 'journal').glob('*.json'):
         if json_read(path)['status'] != 'committed':
             report['issues'].append({'type': 'pending_transaction', 'path': str(path)})
