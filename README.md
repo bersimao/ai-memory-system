@@ -196,15 +196,10 @@ Each run is logged with its cost in `state/save-runs.jsonl`.
 
 ## Private data and public releases
 
-Only the `sync-release.sh` allowlist ships. Project memories, checkpoints, journals,
-installation backups, embeddings, local settings and credentials stay private. Edit
-the private installation (or an isolated staging installation), then sync. The scheduled
-jobs in `cron/` run from the repo checkout, so they are edited there and only scanned:
-
-```bash
-CLAUDE_HOME=/path/to/staged-install ./sync-release.sh --from-home
-./sync-release.test.sh
-```
+The code here is generated from the maintainer's private source repository by an
+allowlist with leak checks; `MANIFEST` lists the files the installer copies. Project
+memories, checkpoints, journals, installation backups, embeddings, local settings
+and credentials stay private.
 
 Never copy the full private directory into this repository; installation backups
 contain private configuration. Existing domain-skill routing is kept, and the
@@ -221,7 +216,6 @@ modifies the original database, and repeated unchanged imports are idempotent.
 python3 scripts/memory_core.test.py
 python3 scripts/memory-save.test.py
 python3 install-memory.test.py
-bash sync-release.test.sh
 bash release.test.sh
 bash scripts/skill-grep.test.sh
 python3 cron/jsonl-to-transcript.test.py

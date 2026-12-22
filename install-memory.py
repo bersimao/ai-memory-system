@@ -90,8 +90,7 @@ def main():
         sys.exit('missing dependency: ' + ', '.join(missing) + ' (install it and re-run)')
     root = Path(args.root).expanduser().resolve()
     codex = Path(args.codex_home).expanduser().resolve() if args.codex_home else None
-    manifest = re.search(r'^MANIFEST=\(\n(.*?)\n\)', (HERE / 'sync-release.sh').read_text(), re.M | re.S).group(1)
-    manifest = [name for line in manifest.splitlines() for name in line.split('#')[0].split()]  # bash comments are not files
+    manifest = [line for line in (HERE / 'MANIFEST').read_text().splitlines() if line and not line.startswith('#')]
     if any(not (HERE / name).is_file() for name in manifest):
         raise ValueError('release contains missing mechanism files')
     body = (HERE / 'docs/memory-instructions.md').read_text().split('\n---\n', 1)[1].replace('~/.claude', str(root))
