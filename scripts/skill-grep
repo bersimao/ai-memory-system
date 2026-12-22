@@ -133,8 +133,13 @@ if grep -in -- "$term" "$file"; then
   exit 0
 fi
 
-# Overridable for tests; real use always wants the installed one.
-mem=${SKILL_GREP_MEM:-"$HOME/.claude/scripts/mem"}
+# Overridable for tests; real use wants the mem beside this script (wherever the code is
+# installed), else the classic ~/.claude one.
+sibling="$HOME/.claude/scripts/mem"
+if self="$(readlink -f "$0" 2>/dev/null)" && [ -n "$self" ] && [ -x "$(dirname "$self")/mem" ]; then
+  sibling="$(dirname "$self")/mem"
+fi
+mem=${SKILL_GREP_MEM:-"$sibling"}
 if [ ! -x "$mem" ]; then
   echo "skill-grep: no grep hit; mem not installed, skipping semantic fallback (see ai-memory-system to add it)"
   show_structure
