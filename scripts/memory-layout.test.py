@@ -112,6 +112,16 @@ with tempfile.TemporaryDirectory() as tmp:
     check('deployed config: dev checkout still legacy',
           Path(json.loads(subprocess.run([sys.executable, str(CODE / 'scripts/memory-paths.py'), '--json'], env=base,
                                          text=True, capture_output=True, check=True).stdout)['root']) == CODE)
+    # A relative `code` never selects the live memory, whatever the working directory.
+    cfg.write_text(json.dumps({'home': str(mem_home), 'sources': str(sources), 'code': '.',
+                               'claude_projects': str(sources / 'projects')}))
+    rel = subprocess.run([sys.executable, str(CODE / 'scripts/memory-paths.py'), '--json'], env=base, cwd=str(CODE),
+                         text=True, capture_output=True, check=True).stdout
+    check('relative code: dev checkout still legacy (python)', Path(json.loads(rel)['root']) == CODE)
+    js_rel = subprocess.run(['node', '-e', 'console.log(JSON.stringify(require(process.argv[1]).LAYOUT))',
+                             str(CODE / 'hooks/project-store.js')], env={**base, 'AI_MEMORY_HOME': str(CODE)},
+                            cwd=str(CODE), text=True, capture_output=True, check=True).stdout
+    check('relative code: dev checkout still legacy (js)', Path(json.loads(js_rel)['root']) == CODE)
     cfg.write_text(json.dumps({'home': str(mem_home), 'sources': str(sources), 'claude_projects': str(sources / 'projects')}))
 
     # 5. Split writes and search: nothing lands under sources; skills are still searchable.

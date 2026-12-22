@@ -17,9 +17,13 @@ set -uo pipefail
 
 # The live install: a deployed code root (~/.ai-core/memory, fed from this repo by an
 # installer) when present, else the classic ~/.claude. CLAUDE_HOME overrides both.
+# With the deployed install the direction is repo -> install (its installer), so --from-home
+# would copy an older deploy over newer repo commits: only --check runs there.
 if [ -n "${CLAUDE_HOME:-}" ]; then SRC="$CLAUDE_HOME"
 elif [ -d "$HOME/.ai-core/memory/scripts" ]; then SRC="$HOME/.ai-core/memory"
 else SRC="$HOME/.claude"; fi
+deployed=0  # by the resolved path, however SRC was chosen
+[ -d "$HOME/.ai-core/memory" ] && [ "$SRC" -ef "$HOME/.ai-core/memory" ] && deployed=1
 DST="$(cd "$(dirname "$0")" && pwd)"
 
 # The release surface copied from $SRC. With REPO_NATIVE and EXTRA_SCAN below, it
@@ -86,6 +90,10 @@ EXTRA_SCAN=(install-memory.py configure-memory.py install-memory.test.py docs/me
             skills/memory-write/SKILL.md docs/assets/banner.svg)
 
 mode="${1:---check}"
+if [ "$deployed" = 1 ] && [ "$mode" = --from-home ]; then
+  echo "sync-release: $SRC is deployed from this repo; --from-home is disabled (use --check)" >&2
+  exit 2
+fi
 rc=0
 
 for rel in "${MANIFEST[@]}"; do

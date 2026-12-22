@@ -135,7 +135,8 @@ def layout(root=None):
     # means "the live memory", so it maps to the configured home, never the frozen copy.
     # `code` names the deployed install whose launcher pins its own root (mem, cron): only
     # that root joins the live memory; a dev checkout or another install stays isolated.
-    live = {home, sources} | ({Path(cfg['code']).expanduser().resolve()} if cfg.get('code') else set())
+    code = Path(cfg['code']).expanduser() if isinstance(cfg.get('code'), str) else None
+    live = {home, sources} | ({code.resolve()} if code and code.is_absolute() else set())  # relative: ignored
     if home and (not explicit or Path(explicit).expanduser().resolve() in live):
         return {'root': home, 'state': Path(cfg.get('state') or home / 'state').expanduser(),
                 'config': cfg_path, 'config_dir': cfg_path.parent, 'sources': sources,
