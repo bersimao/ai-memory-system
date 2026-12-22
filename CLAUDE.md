@@ -10,8 +10,10 @@ enforced by code that verifies and reverts, never by asking a model nicely:
 
 - `scripts/memory_core.py` — validates revisions and preservation, journals full originals, and recovers interrupted writes.
 - `cron/curate.sh` — relocates overflowing indexes verbatim; it does not perform model rewrites.
-- `sync-release.sh` — refuses to copy anything carrying an absolute home path,
-  and scans itself while doing it.
+- the release generator — the maintainer's script that writes this repository
+  from a private source repository. It refuses to write anything carrying an
+  absolute home path, the user name or a config-surface reference, and refuses
+  to overwrite code here that the source never had.
 
 When you add a guarantee, add the check that fails when it breaks. Prose in a
 prompt does not count.
@@ -26,15 +28,16 @@ A live `~/.claude` holds two things. Only one of them is this product.
 - **Policy (never ships)** — what one machine decides: `CLAUDE.md`, `commands/`,
   `skills/`, `agents/`, `settings.json`.
 
-The boundary is the `MANIFEST` — an allowlist, so anything unlisted is private by
-default. Note that shape is not membership: a hook with tests can still be pure
+The boundary is the generator's allowlist, so anything unlisted is private by
+default. `MANIFEST` at the root is its installable part: the files
+`install-memory.py` copies. Note that shape is not membership: a hook with tests can still be pure
 policy (a push-approval gate is a hook, and it is nobody else's business).
 
 **The rule inside a shipped file:** shipped code (`hooks/`, `cron/`, `scripts/`)
 may not name the config surface **at all, in any syntax**. The few files that
-genuinely operate on it are listed by name in `CONFIG_OK` in `sync-release.sh`,
-where a reviewer sees them — currently just `cron/check-hooks.sh`, which reads the
-settings file to verify the hooks are installed. `docs/` and `README.md` are out
+genuinely operate on it are listed by name in the generator's `CONFIG_OK`, where a
+reviewer sees them — currently `cron/check-hooks.sh`, which reads the settings file
+to verify the hooks are installed, and `cron/memory-index.sh`. `docs/` and `README.md` are out
 of scope: telling the reader to edit their own instructions file is what they are
 for.
 
@@ -64,15 +67,14 @@ author's personal instructions file shipped in `cron/backup-push.sh` and scored
 **zero** matches — no absolute path, no username, nothing to match. Two classes of
 leak, two checks. Neither catches a client name in prose, or policy that names
 nothing ("push to main is fine here"); that is still a review question on every
-`--from-home` sync, not only when you add to the MANIFEST: grep the incoming diffs,
+generated release, not only when a file joins the allowlist: grep the incoming diffs,
 test files included, for client and project names (one once arrived in a test
 comment of a file already in the MANIFEST).
 
-`CONFIG_OK` in `sync-release.sh` lists the files that legitimately operate on the
-config surface — `cron/check-hooks.sh` (reads the settings file) and
-`cron/memory-index.sh` (indexes the skills' knowledge dirs). Both are covered by
-their own test cases: dropping either from the list must fail the suite, or the
-list decays into a place where things get quietly added.
+`CONFIG_OK` lists the files that legitimately operate on the config surface —
+`cron/check-hooks.sh` (reads the settings file) and `cron/memory-index.sh`
+(indexes the skills' knowledge dirs). Keep it short: a list that grows quietly
+stops being a guard.
 
 ## Layout
 
@@ -84,24 +86,23 @@ docs/     retrieval-interface.md, model-agnostic.md
 migration/  one-shot scripts for store layout changes, kept for reference
 ```
 
-`hooks/`, `scripts/` are **copies** of a live `~/.claude`: edit it, then sync.
-`cron/` runs here (`REPO_NATIVE`: scanned, not copied):
+This repository is **generated**. The maintainer edits the code in a private
+source repository; the release generator writes `hooks/`, `scripts/`, `cron/`,
+`migration/`, the shared `docs/` pages and `MANIFEST` here, through a reviewed
+pull request. Do not fix those files here: the next generation refuses to
+overwrite a change the source never had, and a local pre-commit check refuses it
+earlier. Port the change to the source, then generate.
 
-```bash
-./sync-release.sh --check      # what differs
-./sync-release.sh --from-home  # copy live -> repo, with the leak guard
-```
-
-The `MANIFEST` in `sync-release.sh` is the definition of what ships. Anything
-not listed does not reach the public repo — which matters, because a live
-`~/.claude` also holds per-client project memory that must never be published.
+Written by hand here, edit freely: `README.md`, `CLAUDE.md`, `docs/CHANGELOG.md`,
+`docs/memory-instructions.md`, `docs/assets/`, the installer (`install.sh`,
+`install-memory.py`, `configure-memory.py`), `release.sh` and
+`skills/memory-write/`. The generator scans them for leaks too.
 
 ## Tests
 
 Every non-trivial guard has one. Run them before committing:
 
 ```bash
-./sync-release.test.sh                  # the leak guard (8 cases)
 bash cron/curate-audit.test.sh          # curator veto
 python3 cron/split-memory.test.py       # split safety
 python3 cron/jsonl-to-transcript.test.py

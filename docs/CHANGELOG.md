@@ -9,6 +9,11 @@ landed on `main`. Commit hashes are from this repo.
 ## Unreleased (on `hmg`)
 
 **Upgrading** — what changes in behavior:
+- `sync-release.sh` is gone: the code here is generated from the maintainer's private source
+  repository, with the allowlist and leak checks on that side. `install-memory.py` reads the file
+  list from the new root `MANIFEST` (same 30 files).
+- `migration/merge-project-stores.py --collisions` (read-only) reports stores holding more than
+  one anchor; `docs/retrieval-interface.md` documents `-c sdk`, `--auto` and `verified`.
 - New `mem move SRC DST` and `mem archive SRC`: a topic page moves whole (to another store, or to
   its store's `topics/archive/`), every relative link to it in curated pages is rewritten, and the
   source is deleted, in one journaled transaction applied with `--reviewed`. The journal keeps the
