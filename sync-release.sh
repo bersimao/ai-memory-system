@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Sync the memory system from the live install (~/.claude) into this repo.
+# cron/ is the exception: the scheduled jobs run from this checkout, so the repo
+# is their source and they are listed in REPO_NATIVE, scanned but never copied.
 #
 # Why a script and not "copy the folder": ~/.claude also holds hundreds of
 # files of per-client project memory and domain skills. Neither is part of
@@ -16,7 +18,8 @@ set -uo pipefail
 SRC="${CLAUDE_HOME:-$HOME/.claude}"
 DST="$(cd "$(dirname "$0")" && pwd)"
 
-# The release surface. Anything not listed here does not ship.
+# The release surface copied from $SRC. With REPO_NATIVE and EXTRA_SCAN below, it
+# is everything that ships: anything not listed does not.
 MANIFEST=(
   hooks/memory-lifecycle.py
   hooks/memory-read.py
@@ -38,6 +41,23 @@ MANIFEST=(
   hooks/daily-log-nudge.test.js
   hooks/project-store.js
   hooks/project-store.test.js
+  scripts/mem
+  scripts/mem.test.sh
+  scripts/skill-grep
+  scripts/skill-grep.test.sh
+  scripts/memory-semantic-daemon.py
+  scripts/memory-semantic-daemon.test.py
+  scripts/memory-weekly-check.py
+  scripts/memory-weekly-check.test.py
+  # The weekly check drives it; its cases and runs stay private (release decision 2026-09-20).
+  scripts/mem-bench.py
+  scripts/mem-bench.test.py
+)
+
+# Scheduled jobs: the timers run them from this checkout, so they are edited here
+# and never copied from $SRC. They ship and are scanned like the rest; a leak in
+# one is reported, not reverted, because there is no copy to restore it from.
+REPO_NATIVE=(
   cron/curate.sh
   cron/curate-audit.test.sh
   cron/curate-gate.test.sh
@@ -55,17 +75,6 @@ MANIFEST=(
   cron/check-caps.test.sh
   cron/store-cap.sh
   cron/check-hooks.sh
-  scripts/mem
-  scripts/mem.test.sh
-  scripts/skill-grep
-  scripts/skill-grep.test.sh
-  scripts/memory-semantic-daemon.py
-  scripts/memory-semantic-daemon.test.py
-  scripts/memory-weekly-check.py
-  scripts/memory-weekly-check.test.py
-  # The weekly check drives it; its cases and runs stay private (release decision 2026-09-20).
-  scripts/mem-bench.py
-  scripts/mem-bench.test.py
 )
 
 # Repo-native files (they do not come from ~/.claude) the guard also scans.
@@ -96,6 +105,10 @@ for rel in "${MANIFEST[@]}"; do
   esac
 done
 
+for rel in "${REPO_NATIVE[@]}"; do
+  [ -f "$DST/$rel" ] || { printf 'MISSING in repo   %s\n' "$rel"; rc=1; }
+done
+
 # Client data / personal path tripwire: the release must never carry either.
 if [ "$mode" = --from-home ]; then
   echo
@@ -113,7 +126,7 @@ if [ "$mode" = --from-home ]; then
   # Scan the ENTIRE release surface, this script included — not just the code
   # dirs. README and the example configs ship too, and can leak just as well.
   scan=()
-  for rel in "${MANIFEST[@]}" "${EXTRA_SCAN[@]}" sync-release.sh sync-release.test.sh release.sh release.test.sh \
+  for rel in "${MANIFEST[@]}" "${REPO_NATIVE[@]}" "${EXTRA_SCAN[@]}" sync-release.sh sync-release.test.sh release.sh release.test.sh \
              install.sh install.test.sh README.md CLAUDE.md settings.example.json \
              data/memory.env.example .gitignore; do
     [ -f "$DST/$rel" ] && scan+=("$DST/$rel")

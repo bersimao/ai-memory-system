@@ -48,6 +48,21 @@ class WeeklyCheckTests(unittest.TestCase):
         self.assertIsNone(weekly.recall_drop([hit('h1', 1), hit('h2', 2), hit('h3', None)], old))
         self.assertEqual(weekly.recall_drop([hit('h1', 1), hit('h2', None), hit('h3', 1)], old), (1.0, 0.5, 2))
 
+    def test_corrections_window_skips_bad_lines_and_missing_file(self):
+        path = self.dir / 'corrections.jsonl'
+        self.assertEqual(weekly.corrections_since(path, '2026-09-21'), [])
+        path.write_text('\n'.join([
+            json.dumps({'at': '2026-09-20T10:00:00Z', 'text': 'old'}), 'not json', json.dumps({'text': 'no date'}),
+            json.dumps({'at': '2026-09-25T10:00:00Z', 'cwd': '/x/repo', 'text': 'isso\nta errado'})]), encoding='utf-8')
+        with path.open('ab') as f:  # a broken byte sequence and a non-string cwd cost only their own lines
+            f.write(b'\n\xff\xfe{"at": "2026-09-26T10:00:00Z", "text": "bad bytes"}\n')
+            f.write(json.dumps({'at': '2026-09-27T10:00:00Z', 'cwd': 7, 'text': 'bad cwd'}).encode() + b'\n')
+            f.write(b'{"at": "2026-09-28T10:00:00Z", "cwd": "/x", "text": "lone \\ud800"}\n')
+            for at in ('unknown', '2026-10-02T00:00:00Z', '0001-01-01T00:00:00+01:00'):  # malformed, past-until and out-of-range instants stay out
+                f.write(json.dumps({'at': at, 'cwd': '/x/repo', 'text': 'out of window'}).encode() + b'\n')
+        self.assertEqual(weekly.corrections_since(path, '2026-09-21', until='2026-10-01'),
+                         [{'at': '2026-09-25T10:00:00Z', 'cwd': '/x/repo', 'text': 'isso ta errado'}])
+
     def test_recall_stats_only_counts_the_window(self):
         events = [{'event': 'recall', 'at': '2026-09-20', 'injected_bytes': 900, 'hits': ['a'], 'elapsed_ms': 5},
                   {'event': 'recall', 'at': '2026-09-25', 'injected_bytes': 0, 'hits': [], 'elapsed_ms': 100},

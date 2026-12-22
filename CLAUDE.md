@@ -84,8 +84,8 @@ docs/     retrieval-interface.md, model-agnostic.md
 migration/  one-shot scripts for store layout changes, kept for reference
 ```
 
-`hooks/`, `cron/` and `scripts/` are **copies** of a live `~/.claude` install.
-Do not hand-edit them here — edit the install, then run:
+`hooks/`, `scripts/` are **copies** of a live `~/.claude`: edit it, then sync.
+`cron/` runs here (`REPO_NATIVE`: scanned, not copied):
 
 ```bash
 ./sync-release.sh --check      # what differs
