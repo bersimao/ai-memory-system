@@ -133,7 +133,10 @@ def layout(root=None):
     # AI_MEMORY_HOME=<sources> (~/.claude) is the pre-split value still pinned in hook
     # commands (settings.json, ~/.codex/hooks.json, whose edits Codex re-reviews): it
     # means "the live memory", so it maps to the configured home, never the frozen copy.
-    if home and (not explicit or Path(explicit).expanduser().resolve() in (home, sources)):
+    # `code` names the deployed install whose launcher pins its own root (mem, cron): only
+    # that root joins the live memory; a dev checkout or another install stays isolated.
+    live = {home, sources} | ({Path(cfg['code']).expanduser().resolve()} if cfg.get('code') else set())
+    if home and (not explicit or Path(explicit).expanduser().resolve() in live):
         return {'root': home, 'state': Path(cfg.get('state') or home / 'state').expanduser(),
                 'config': cfg_path, 'config_dir': cfg_path.parent, 'sources': sources,
                 'claude_projects': Path(cfg.get('claude_projects') or sources / 'projects').expanduser(),

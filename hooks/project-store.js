@@ -40,7 +40,9 @@ const layout = () => {
   const sources = realish(expand(cfg.sources) || CODE);
   // AI_MEMORY_HOME=<sources> (~/.claude) is the pre-split value pinned in hook commands:
   // it means the live memory, so it maps to the configured home (memory_core.layout()).
-  if (cfgHome && (!explicit || [cfgHome, sources].includes(realish(expand(explicit))))) {
+  // `code` names the deployed install (its launcher pins AI_MEMORY_HOME to its own root).
+  const live = [cfgHome, sources, ...(cfg.code ? [realish(expand(cfg.code))] : [])];
+  if (cfgHome && (!explicit || live.includes(realish(expand(explicit))))) {
     return { root: cfgHome, state: expand(cfg.state) || path.join(cfgHome, 'state'), configDir: path.dirname(cfgPath),
       config: cfgPath, sources, claudeProjects: expand(cfg.claude_projects) || path.join(sources, 'projects'),
       anchors: path.join(path.dirname(cfgPath), 'store-anchors.json'), bindings: path.join(path.dirname(cfgPath), 'store-bindings.json'),
