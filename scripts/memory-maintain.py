@@ -119,22 +119,12 @@ def alert_archived(paths):
     _alert('alert', 'INDEX-ARCHIVE ALERT', message)
 
 
-def _alert_script():
-    # AI_ALERT_SH wins; then the ai-core install (alerts moved there); then the code root's own cron/.
-    # An explicit override is used as given, even if missing: never fall back to the live install.
-    if os.environ.get('AI_ALERT_SH'):
-        return os.environ['AI_ALERT_SH']
-    for candidate in (Path.home() / '.ai-core/cron/alert.sh',
-                      Path(__file__).resolve().parent.parent / 'cron/alert.sh'):
-        if candidate and Path(candidate).is_file():
-            return str(candidate)
-    return str(Path(__file__).resolve().parent.parent / 'cron/alert.sh')
-
-
 def _alert(kind, marker, message):
+    # AI_ALERT_SH swaps in another install's alert.sh; the log path is AI_ALERT_LOG, read by alert.sh itself.
+    script = os.environ.get('AI_ALERT_SH') or str(Path(__file__).resolve().parent.parent / 'cron/alert.sh')
     # $0 must not be alert.sh itself: it runs as a CLI when $0 equals its own path.
     return subprocess.run(['bash', '-c', '. "$1" && "$2" "$3" "$4"', 'memory-maintain',
-                           _alert_script(), kind, marker, message],
+                           script, kind, marker, message],
                           check=False).returncode == 0
 
 
