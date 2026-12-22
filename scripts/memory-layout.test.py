@@ -95,6 +95,35 @@ with tempfile.TemporaryDirectory() as tmp:
           Path(json.loads(subprocess.run([sys.executable, str(CODE / 'scripts/memory-paths.py'), '--json'], env=base,
                                          text=True, capture_output=True, check=True).stdout)['root']) == CODE)
 
+    # 4c. config `code` names a deployed install: its pinned root joins the live memory on both sides.
+    deployed = tmp / 'deployed'
+    for part in ('scripts', 'hooks'):
+        shutil.copytree(CODE / part, deployed / part, ignore=shutil.ignore_patterns('node_modules', '__pycache__', '*.test.*'))
+    cfg.write_text(json.dumps({'home': str(mem_home), 'sources': str(sources), 'code': str(deployed),
+                               'claude_projects': str(sources / 'projects')}))
+    dep = {**base, 'AI_MEMORY_HOME': str(deployed)}
+    py = json.loads(subprocess.run([sys.executable, str(deployed / 'scripts/memory-paths.py'), '--json'], env=base,
+                                   text=True, capture_output=True, check=True).stdout)
+    check('deployed code root: python maps to home, sources kept', Path(py['root']) == mem_home and py['split'] is True
+          and Path(py['sources']) == sources, json.dumps(py))
+    check('deployed pin: python maps to home', Path(py_layout(dep)['root']) == mem_home)
+    check('deployed pin: js maps to home', Path(js_layout(dep)['root']) == mem_home)
+    check('deployed config: other explicit root still legacy', Path(py_layout(iso)['root']) == other)
+    check('deployed config: dev checkout still legacy',
+          Path(json.loads(subprocess.run([sys.executable, str(CODE / 'scripts/memory-paths.py'), '--json'], env=base,
+                                         text=True, capture_output=True, check=True).stdout)['root']) == CODE)
+    # A relative `code` never selects the live memory, whatever the working directory.
+    cfg.write_text(json.dumps({'home': str(mem_home), 'sources': str(sources), 'code': '.',
+                               'claude_projects': str(sources / 'projects')}))
+    rel = subprocess.run([sys.executable, str(CODE / 'scripts/memory-paths.py'), '--json'], env=base, cwd=str(CODE),
+                         text=True, capture_output=True, check=True).stdout
+    check('relative code: dev checkout still legacy (python)', Path(json.loads(rel)['root']) == CODE)
+    js_rel = subprocess.run(['node', '-e', 'console.log(JSON.stringify(require(process.argv[1]).LAYOUT))',
+                             str(CODE / 'hooks/project-store.js')], env={**base, 'AI_MEMORY_HOME': str(CODE)},
+                            cwd=str(CODE), text=True, capture_output=True, check=True).stdout
+    check('relative code: dev checkout still legacy (js)', Path(json.loads(js_rel)['root']) == CODE)
+    cfg.write_text(json.dumps({'home': str(mem_home), 'sources': str(sources), 'claude_projects': str(sources / 'projects')}))
+
     # 5. Split writes and search: nothing lands under sources; skills are still searchable.
     before = tree(sources)
     work = tmp / 'repo'

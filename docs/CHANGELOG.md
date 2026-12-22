@@ -9,6 +9,10 @@ landed on `main`. Commit hashes are from this repo.
 ## Unreleased (on `hmg`)
 
 **Upgrading** — what changes in behavior:
+- New optional config key `code`: names a deployed code root outside `sources` whose pinned
+  `AI_MEMORY_HOME` maps to the live memory (see `docs/split-layout.md`). Without it nothing changes.
+  `sync-release.sh` reads from that root when the key is set (`CLAUDE_HOME` still overrides it),
+  and refuses `--from-home` there: a deployed root is fed from the repo, not the other way round.
 - Committed journal records move to `state/journal/done/YYYY-MM/`; only records still being
   written stay at the top level, so recovery no longer reads the whole journal on every write.
   The first write after the upgrade moves the existing ones, under the writer lock.

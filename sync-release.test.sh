@@ -35,7 +35,8 @@ for rel in $(sed -n '/^REPO_NATIVE=(/,/^)/p' "$SUT" | grep -oE '^  [a-z].*'); do
 done
 # A manifest file copied from $SRC, and a repo-native one edited in the repo.
 M=scripts/memory-save.py; R=cron/distill.sh
-run() { ( cd "$dst" && CLAUDE_HOME="$src" ./sync-release.sh "$@" 2>&1 ); }
+# Hermetic: the machine's own config.json (its `code` key) must not pick the source.
+run() { ( cd "$dst" && AI_MEMORY_CONFIG="$tmp/no-config.json" CLAUDE_HOME="$src" ./sync-release.sh "$@" 2>&1 ); }
 
 # 1 — clean source: passes, and does NOT flag its own pattern definition.
 out=$(run --from-home); rc=$?
@@ -239,6 +240,37 @@ out=$(run --from-home); rc=$?
   && ok "docs may instruct the reader about their own config" \
   || bad "false positive on documentation; rc=$rc"
 printf 'clean\n' > "$dst/README.md"
+
+# 12 — a deployed code root named by the config key `code` is the source when
+# CLAUDE_HOME is unset, and --from-home is refused there (direction is repo -> install).
+printf '{"code": "%s"}\n' "$src" > "$tmp/code-config.json"
+runc() { ( cd "$dst" && unset CLAUDE_HOME && AI_MEMORY_CONFIG="$tmp/code-config.json" ./sync-release.sh "$@" 2>&1 ); }
+out=$(runc --check); rc=$?
+[ $rc -eq 0 ] && ! grep -q MISSING <<<"$out" && ! grep -q 'deployed from this repo' <<<"$out" \
+  && ok "config key code selects the deployed root for --check" \
+  || bad "--check did not read the code root; rc=$rc"
+out=$(runc --from-home); rc=$?
+[ $rc -eq 2 ] && grep -q 'deployed from this repo' <<<"$out" \
+  && ok "--from-home refused on the deployed code root" \
+  || bad "--from-home ran over the deployed root; rc=$rc"
+printf '{"code": "%s"}\n' "$tmp/not-deployed" > "$tmp/code-config.json"
+out=$(runc --from-home); rc=$?
+[ $rc -eq 2 ] && ok "--from-home refused when the configured code root is missing" \
+  || bad "missing code root fell back to another source; rc=$rc"
+printf '{"code": ' > "$tmp/code-config.json"
+out=$(runc --from-home); rc=$?
+[ $rc -eq 2 ] && grep -q 'cannot read the code key' <<<"$out" \
+  && ok "malformed config aborts instead of guessing the source" \
+  || bad "malformed config was treated as absent; rc=$rc"
+out=$(cd "$dst" && AI_MEMORY_CONFIG="$tmp/code-config.json" CLAUDE_HOME="$src" ./sync-release.sh --check 2>&1); rc=$?
+[ $rc -eq 0 ] && ok "CLAUDE_HOME still works with a malformed config" \
+  || bad "malformed config blocked an explicit CLAUDE_HOME; rc=$rc"
+# Relative to the checkout it would name $src; ignored, the fallback is an empty fake HOME.
+printf '{"code": "../home"}\n' > "$tmp/code-config.json"
+mkdir -p "$tmp/fakehome"
+out=$(HOME="$tmp/fakehome" runc --from-home); rc=$?
+[ $rc -ne 2 ] && ! grep -q 'deployed from this repo' <<<"$out" \
+  && ok "relative code key is ignored" || bad "relative code key was honored; rc=$rc"
 
 # 5 — the username must not be baked in.
 # Compare against the REAL user running this: writing a name here would repeat

@@ -15,8 +15,30 @@
 #   ./sync-release.sh --from-home copy live -> repo
 set -uo pipefail
 
-SRC="${CLAUDE_HOME:-$HOME/.claude}"
 DST="$(cd "$(dirname "$0")" && pwd)"
+
+# The live install: CLAUDE_HOME when set, else the deployed code root named by the
+# config key `code` (see docs/split-layout.md), else the classic ~/.claude.
+# A deployed root is fed from this repo by its installer, so the direction is repo -> install
+# and --from-home would copy an older deploy over newer repo commits: only --check runs there.
+# The config file is found as memory_core.config_file() finds it; a relative value is
+# ignored, like layout() does. An unreadable config aborts unless CLAUDE_HOME
+# names the source: guessing could pick a stale one.
+code=$(python3 -c '
+import json, os, pathlib
+p = os.environ.get("AI_MEMORY_CONFIG")
+p = pathlib.Path(p).expanduser() if p else \
+    pathlib.Path(os.environ.get("XDG_CONFIG_HOME") or pathlib.Path.home() / ".config") / "ai-memory" / "config.json"
+c = json.loads(p.read_text()).get("code") if p.exists() or p.is_symlink() else None
+c = pathlib.Path(c).expanduser() if isinstance(c, str) and c else None
+if c and c.is_absolute(): print(c)
+') || { [ -n "${CLAUDE_HOME:-}" ] && code= || {
+  echo "sync-release: cannot read the code key of the ai-memory config.json; fix it or set CLAUDE_HOME" >&2; exit 2; }; }
+if [ -n "${CLAUDE_HOME:-}" ]; then SRC="$CLAUDE_HOME"
+elif [ -n "$code" ]; then SRC="$code"  # even if missing: never fall back to a stale ~/.claude
+else SRC="$HOME/.claude"; fi
+deployed=0  # by the path, however SRC was chosen
+[ -n "$code" ] && { [ "$SRC" = "$code" ] || [ "$SRC" -ef "$code" ]; } && deployed=1
 
 # The release surface copied from $SRC. With REPO_NATIVE and EXTRA_SCAN below, it
 # is everything that ships: anything not listed does not.
@@ -82,6 +104,10 @@ EXTRA_SCAN=(install-memory.py configure-memory.py install-memory.test.py docs/me
             skills/memory-write/SKILL.md docs/assets/banner.svg)
 
 mode="${1:---check}"
+if [ "$deployed" = 1 ] && [ "$mode" = --from-home ]; then
+  echo "sync-release: $SRC is deployed from this repo; --from-home is disabled (use --check)" >&2
+  exit 2
+fi
 rc=0
 
 for rel in "${MANIFEST[@]}"; do
