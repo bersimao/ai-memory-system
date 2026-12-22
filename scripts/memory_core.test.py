@@ -2662,6 +2662,14 @@ class RelocateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'topic pages only'):
             self.memory.relocate(self.a + '/MEMORY.md', self.b + '/topics/x.md')
 
+    def test_a_link_form_move_cannot_rewrite_refuses_it(self):
+        for body in ('[p]: topics/page.md\n', 'see [p](<topics/page.md>)\n'):
+            self.write(self.a + '/MEMORY.md', '# Working memory\n' + body)
+            with self.assertRaisesRegex(ValueError, 'cannot rewrite'):
+                self.memory.relocate(self.src, self.dst)
+        self.write(self.a + '/MEMORY.md', '# Working memory\n[p]: topics/other.md\n')  # another page: fine
+        self.memory.relocate(self.src, self.dst)
+
     def test_a_link_added_after_prepare_fails_the_apply(self):
         proposal = self.memory.relocate(self.src, self.dst)
         self.write(self.a + '/topics/other.md', '# Other\n[page](page.md)\n')

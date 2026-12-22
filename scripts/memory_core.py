@@ -320,6 +320,10 @@ def quote_supported(quote, source):
 LINK = re.compile(r'(`[^`\n]*`)|(\]\()(?![A-Za-z][A-Za-z0-9+.-]*:|[/~#<$\\])([^)\s#]+)')
 
 
+# Targets of the link forms _relink leaves alone: `[x]: target` definitions and `](<target>)`.
+OTHER_LINK = re.compile(r'^\s*\[[^\]]+\]:\s*(<[^>\n]+>|[^\s<]+)|\]\((<[^>\n]+>)', re.M)
+
+
 # Link forms _relink cannot rebase: <...> targets, reference definitions, a paren inside the target.
 UNREBASABLE = re.compile(r'\]\(<|^\s*\[[^\]]+\]:\s*\S|\]\([^)\s]*\(')
 
@@ -955,6 +959,12 @@ class Memory:
                 continue
             base = posixpath.dirname(relative)
             new = _relink(body, base, lambda raw, base=base: posixpath.relpath(dst, base), lambda t: t == src)
+            # Forms _relink does not rewrite (reference definitions, <...> targets) would keep naming
+            # the deleted page: refuse rather than leave a broken link behind.
+            for m in OTHER_LINK.finditer(new):
+                raw = m.group(1) or m.group(2)
+                if _target(base, raw.strip('<>').split('#')[0]) == src:
+                    raise ValueError('a link to the page in ' + relative + ' has a form move cannot rewrite (' + raw + '); fix it first')
             if new != body:
                 changes.append(self.change(relative, new, 'relocate', reason))
             store = self._store_of(relative)
