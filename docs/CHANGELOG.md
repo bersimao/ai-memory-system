@@ -23,6 +23,12 @@ landed on `main`. Commit hashes are from this repo.
   reset it and dropped its pin.
 - Automatic recall no longer injects a page it already injected in the same session, until a
   compaction or a new session start. The recall event logs `repeats`.
+- `cron/` is repo-native: the timers run it from the repo checkout, so `sync-release.sh` lists
+  it in `REPO_NATIVE` and scans it but no longer copies it from the install. `--check` reports a
+  missing one as `MISSING in repo`.
+- `memory-maintain.py` alerts through `$AI_ALERT_SH` when set, else its own `cron/alert.sh`.
+- The weekly check lists the last 7 days of `state/corrections.jsonl` in its report (`corrections_7d`).
+  The hook that writes that file does not ship; without it the section stays empty.
 - `distill` takes daily logs before checkpoints. Per-turn checkpoints arrive faster than the
   per-run limit (40), so they took every slot and daily logs waited until they expired.
 

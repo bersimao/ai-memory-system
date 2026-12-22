@@ -29,6 +29,12 @@ printf 'clean\n' > "$dst/README.md"
 for rel in $(sed -n '/^MANIFEST=(/,/^)/p' "$SUT" | grep -oE '^  [a-z].*'); do
   mkdir -p "$src/$(dirname "$rel")"; printf 'clean\n' > "$src/$rel"
 done
+# REPO_NATIVE files (cron/) live in the repo itself; $SRC never holds them.
+for rel in $(sed -n '/^REPO_NATIVE=(/,/^)/p' "$SUT" | grep -oE '^  [a-z].*'); do
+  mkdir -p "$dst/$(dirname "$rel")"; printf 'clean\n' > "$dst/$rel"
+done
+# A manifest file copied from $SRC, and a repo-native one edited in the repo.
+M=scripts/memory-save.py; R=cron/distill.sh
 run() { ( cd "$dst" && CLAUDE_HOME="$src" ./sync-release.sh "$@" 2>&1 ); }
 
 # 1 — clean source: passes, and does NOT flag its own pattern definition.
@@ -38,12 +44,30 @@ out=$(run --from-home); rc=$?
   || bad "clean source should pass; rc=$rc"
 
 # 2 — leak in a manifest file: caught, deleted (regenerable), non-zero exit.
-printf "# ${H}/alice/x\n" >> "$src/cron/distill.sh"
+printf "# ${H}/alice/x\n" >> "$src/$M"
 out=$(run --from-home); rc=$?
-[ $rc -ne 0 ] && grep -q ABORT <<<"$out" && [ ! -f "$dst/cron/distill.sh" ] \
+[ $rc -ne 0 ] && grep -q ABORT <<<"$out" && [ ! -f "$dst/$M" ] \
   && ok "leak in a manifest file: detected and removed" \
   || bad "manifest leak was not contained; rc=$rc"
-printf 'clean\n' > "$src/cron/distill.sh"; run --from-home >/dev/null 2>&1
+printf 'clean\n' > "$src/$M"; run --from-home >/dev/null 2>&1
+
+# 2b — leak in a REPO_NATIVE file: it ships, so it is scanned; it has no copy at
+# $SRC, so it is reported and kept, never deleted.
+printf "# ${H}/alice/x\n" >> "$dst/$R"
+out=$(run --from-home); rc=$?
+[ $rc -ne 0 ] && grep -q ABORT <<<"$out" && grep -q "NOT reverted   $R" <<<"$out" && [ -f "$dst/$R" ] \
+  && ok "leak in a repo-native file: detected, kept for a hand fix" \
+  || bad "repo-native leak was missed or deleted; rc=$rc"
+printf 'clean\n' > "$dst/$R"
+
+# 2c — --check: a repo-native file missing from the repo is reported, and an
+# extra copy at $SRC is never compared.
+mv "$dst/$R" "$tmp/R.bak"; mkdir -p "$src/cron"; printf 'stale\n' > "$src/$R"
+out=$(run --check); rc=$?
+[ $rc -ne 0 ] && grep -q "MISSING in repo   $R" <<<"$out" && ! grep -q "differs .*$R" <<<"$out" \
+  && ok "check reports a missing repo-native file and ignores \$SRC/cron" \
+  || bad "check mishandled repo-native files; rc=$rc"
+mv "$tmp/R.bak" "$dst/$R"; rm -f "$src/$R"
 
 # 3 — leak in a hand-written file: caught, but NOT deleted.
 printf "# ${H}/bob/x\n" >> "$dst/README.md"
@@ -79,19 +103,19 @@ git -C "$dst" checkout -- README.md 2>/dev/null
 # 7 — REGRESSION: a leaking line that also mentions $HOME must still be caught.
 # `grep -v '$HOME'` dropped the whole line, so any leak sharing a line with a
 # legitimate $HOME slipped through.
-printf "# copy of ${H}/erin/x to \\"\$HOME/.claude\\"\n" >> "$src/cron/distill.sh"
+printf "# copy of ${H}/erin/x to \\"\$HOME/.claude\\"\n" >> "$src/$M"
 out=$(run --from-home); rc=$?
 [ $rc -ne 0 ] && grep -q ABORT <<<"$out" \
   && ok "a leak on the same line as \$HOME is detected" \
   || bad "a line with \$HOME escaped the guard; rc=$rc"
-printf 'clean\n' > "$src/cron/distill.sh"; run --from-home >/dev/null 2>&1
+printf 'clean\n' > "$src/$M"; run --from-home >/dev/null 2>&1
 
 # 8 — legitimate uses of $HOME must not raise false positives.
-printf 'LOG="$HOME/.claude/logs/cron.log"\n' >> "$src/cron/distill.sh"
+printf 'LOG="$HOME/.claude/logs/cron.log"\n' >> "$src/$M"
 out=$(run --from-home); rc=$?
 [ $rc -eq 0 ] && ok "legitimate \$HOME use is not a false positive" \
   || bad "false positive on legitimate \$HOME; rc=$rc"
-printf 'clean\n' > "$src/cron/distill.sh"; run --from-home >/dev/null 2>&1
+printf 'clean\n' > "$src/$M"; run --from-home >/dev/null 2>&1
 
 # 9 — REGRESSION (2026-09-01): local POLICY prose in a shipped code file. The
 # real leak was a comment in cron/backup-push.sh citing a section of the author's
@@ -111,9 +135,9 @@ printf 'clean\n' > "$src/cron/distill.sh"; run --from-home >/dev/null 2>&1
 #   path.join(...)    no "/.claude/" substring at all; how every shipped .js does it
 C='~/.cla''ude'; D='$HOME/.cla''ude'; E='${HOME}/.cla''ude'
 i=0
-for probe in "cron/alert.sh|# see %s for the rule|line comment, ~" \
+for probe in "scripts/skill-grep|# see %s for the rule|line comment, ~" \
              "hooks/daily-log-nudge.js|const X = 30;  // per %s|trailing comment, \${HOME}" \
-             "cron/split-memory.py|\"\"\"See %s for the rule.\"\"\"|docstring, \"\$HOME\"" \
+             "scripts/memory-save.py|\"\"\"See %s for the rule.\"\"\"|docstring, \"\$HOME\"" \
              "scripts/mem|MSG='see %s'|bare string, ~"; do
   file="${probe%%|*}"; rest="${probe#*|}"; tmpl="${rest%%|*}"; kind="${rest##*|}"
   i=$((i+1))
@@ -156,54 +180,54 @@ printf 'clean\n' > "$src/hooks/transcript-capture.js"; run --from-home >/dev/nul
 # 10 — the exemption list is what keeps the rule usable. cron/check-hooks.sh
 # genuinely reads the settings file; a guard that fired there would be switched
 # off within a week. Named in CONFIG_OK, visible to a reviewer.
-printf 'SETTINGS="%s/settings.json"\n' "$D" >> "$src/cron/check-hooks.sh"
+printf 'SETTINGS="%s/settings.json"\n' "$D" >> "$dst/cron/check-hooks.sh"
 out=$(run --from-home); rc=$?
 [ $rc -eq 0 ] && ! grep -q ABORT <<<"$out" \
   && ok "a file named in CONFIG_OK may operate on the config surface" \
   || bad "false positive on the exempted file; rc=$rc"
-printf 'clean\n' > "$src/cron/check-hooks.sh"; run --from-home >/dev/null 2>&1
+printf 'clean\n' > "$dst/cron/check-hooks.sh"
 
 # 10a — the SECOND exempted file. memory-index.sh indexes the skills' knowledge
 # dirs, and was passing the earlier guard only because of the quoting gap. Without
 # this case, dropping it from CONFIG_OK breaks nothing in the suite while breaking
 # the real sync.
-printf '  "%s"/skills/*/knowledge \\\n' "$D" >> "$src/cron/memory-index.sh"
+printf '  "%s"/skills/*/knowledge \\\n' "$D" >> "$dst/cron/memory-index.sh"
 out=$(run --from-home); rc=$?
 [ $rc -eq 0 ] && ! grep -q ABORT <<<"$out" \
   && ok "the skills indexer may read the skills tree" \
   || bad "false positive on memory-index.sh; rc=$rc"
-printf 'clean\n' > "$src/cron/memory-index.sh"; run --from-home >/dev/null 2>&1
+printf 'clean\n' > "$dst/cron/memory-index.sh"
 
 # 10c — the delimiters around commands|skills|agents are load-bearing. Those are
 # ordinary English words; without a quote or slash around them, any comment that
 # mentions the store and the word "commands" in prose would abort the release.
-printf '# the .cla''ude store holds no commands of its own\n' >> "$src/cron/distill.sh"
+printf '# the .cla''ude store holds no commands of its own\n' >> "$dst/cron/distill.sh"
 out=$(run --from-home); rc=$?
 [ $rc -eq 0 ] && ! grep -q ABORT <<<"$out" \
   && ok "a bare word in prose is not a config reference" \
   || bad "false positive on prose using the word commands; rc=$rc"
-printf 'clean\n' > "$src/cron/distill.sh"; run --from-home >/dev/null 2>&1
+printf 'clean\n' > "$dst/cron/distill.sh"
 
 # 10b — ...and the exemption is per FILE, not blanket: the same line in a file
 # that is not on the list is still a leak. Without this, CONFIG_OK could be
 # widened to everything and every case above would still pass.
-printf 'SETTINGS="%s/settings.json"\n' "$D" >> "$src/cron/distill.sh"
+printf 'SETTINGS="%s/settings.json"\n' "$D" >> "$dst/cron/distill.sh"
 out=$(run --from-home); rc=$?
 [ $rc -ne 0 ] && grep -q ABORT <<<"$out" \
   && ok "a file NOT in CONFIG_OK may not name the config surface" \
   || bad "unexempted config reference slipped through; rc=$rc"
-printf 'clean\n' > "$src/cron/distill.sh"; run --from-home >/dev/null 2>&1
+printf 'clean\n' > "$dst/cron/distill.sh"
 
 # 10d — the .claude context is load-bearing too, in the other direction: a bare
 # filename with no store path is generic mechanism talk, not a config reference.
 # Without this case the context filter could be dropped and everything still pass.
 # The cost is stated in CLAUDE.md: "per the user's settings.json" would be missed.
-printf '# the harness reads settings.json at startup\n' >> "$src/cron/distill.sh"
+printf '# the harness reads settings.json at startup\n' >> "$dst/cron/distill.sh"
 out=$(run --from-home); rc=$?
 [ $rc -eq 0 ] && ! grep -q ABORT <<<"$out" \
   && ok "a bare filename without the store path is not a config reference" \
   || bad "false positive on a generic settings.json mention; rc=$rc"
-printf 'clean\n' > "$src/cron/distill.sh"; run --from-home >/dev/null 2>&1
+printf 'clean\n' > "$dst/cron/distill.sh"
 
 # 11 — docs are exempt: telling the reader to edit their own instructions file is
 # what the docs are FOR. A Markdown heading starts with `#`, so it is

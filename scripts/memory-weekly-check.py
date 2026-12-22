@@ -146,6 +146,37 @@ def park(note, entry):
     return True
 
 
+def _instant(text):
+    """ISO text as an aware UTC datetime; naive means UTC. Raises ValueError/TypeError on anything else."""
+    at = datetime.fromisoformat(text)
+    return (at if at.tzinfo else at.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
+
+
+def corrections_since(path, since, until=None):
+    """Rows written by hooks/correction-log.js in [since, until] (until defaults to now). A missing file or a broken line is skipped."""
+    # Parsed, not compared as text: "unknown" sorts after every date and a clock-skewed future row would count too.
+    start, end = _instant(since), (_instant(until) if until else datetime.now(timezone.utc))
+    try:
+        lines = path.read_bytes().splitlines()
+    except OSError:
+        return []
+    rows = []
+    for line in lines:
+        try:
+            # Decoded per line: one bad byte sequence must cost its line, not the whole report.
+            row = json.loads(line.decode('utf-8'))
+            cwd = row.get('cwd') or ''
+            if not isinstance(cwd, str):
+                continue  # the report builds Path(cwd); a non-string would abort it there
+            text = ' '.join(str(row['text']).split())
+            (cwd + text).encode('utf-8')  # an escaped lone surrogate parses, then breaks the UTF-8 report write
+            if start <= _instant(row['at']) <= end:
+                rows.append({'at': row['at'], 'cwd': cwd, 'text': text})
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
+            continue
+    return rows
+
+
 def main():
     memory = Memory()
     config, root = memory.config, memory.root
@@ -200,10 +231,13 @@ def main():
                  '  - termos: ' + ', '.join(r['terms']), '  - hit: ' + snippet]
     sheet.write_text('\n'.join(rows) + '\n', encoding='utf-8')
 
+    corrections = corrections_since(memory.state / 'corrections.jsonl', since)
     report = weekly / (today + '.md')
     report.write_text('# Checagem semanal ' + today + '\n\n```json\n' + json.dumps(
         {'floor': floor, 'bench': summary, 'bench_previous': before, 'recalls_7d': stats,
-         'sheet': sheet.name, 'sample': len(picked)}, indent=2, ensure_ascii=False) + '\n```\n', encoding='utf-8')
+         'corrections_7d': len(corrections), 'sheet': sheet.name, 'sample': len(picked)}, indent=2, ensure_ascii=False) + '\n```\n'
+        + (''.join(['\n## Correções do usuário (7 dias)\n\n'] + ['- %s `%s` %s\n' % (c['at'][:10], Path(c['cwd']).name, c['text'][:300])
+                                                              for c in corrections]) if corrections else ''), encoding='utf-8')
 
     findings = []
     if 'error' in summary:
@@ -229,7 +263,8 @@ def main():
         '\t- **Sintoma:** bench léxico: %s. Recalls 7d: %s, acima do piso antes dos gates %s, injetados %s, hook p50 %s ms / p95 %s ms.%s' % (
             bench_line, stats['recalls'], stats['over_floor'], stats['injected'], stats['p50_ms'], stats['p95_ms'],
             (' Atenção: ' + '; '.join(findings) + '.') if findings else ''),
-        '\t- **Pistas:** relatório `%s`; folha de rótulos `%s` (%d recalls reais).' % (report, sheet, len(picked)),
+        '\t- **Pistas:** relatório `%s`; folha de rótulos `%s` (%d recalls reais); %d correções suas registradas (no relatório).' % (
+            report, sheet, len(picked), len(corrections)),
         '\t- **Próximo passo:** numa sessão%s, rotular a folha (precisão acima/abaixo do piso) e decidir se o piso ou os casos do bench mudam.' % (
             resume and ' em `' + Path(resume).name + '`'),
     ]) + '\n'

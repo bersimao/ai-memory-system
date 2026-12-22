@@ -196,7 +196,8 @@ Each run is logged with its cost in `state/save-runs.jsonl`.
 
 Only the `sync-release.sh` allowlist ships. Project memories, checkpoints, journals,
 installation backups, embeddings, local settings and credentials stay private. Edit
-the private installation (or an isolated staging installation), then sync:
+the private installation (or an isolated staging installation), then sync. The scheduled
+jobs in `cron/` run from the repo checkout, so they are edited there and only scanned:
 
 ```bash
 CLAUDE_HOME=/path/to/staged-install ./sync-release.sh --from-home

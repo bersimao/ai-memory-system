@@ -120,9 +120,11 @@ def alert_archived(paths):
 
 
 def _alert(kind, marker, message):
+    # AI_ALERT_SH swaps in another install's alert.sh; the log path is AI_ALERT_LOG, read by alert.sh itself.
+    script = os.environ.get('AI_ALERT_SH') or str(Path(__file__).resolve().parent.parent / 'cron/alert.sh')
     # $0 must not be alert.sh itself: it runs as a CLI when $0 equals its own path.
     return subprocess.run(['bash', '-c', '. "$1" && "$2" "$3" "$4"', 'memory-maintain',
-                           str(Path(__file__).resolve().parent.parent / 'cron/alert.sh'), kind, marker, message],
+                           script, kind, marker, message],
                           check=False).returncode == 0
 
 
