@@ -52,6 +52,7 @@ class Tests(unittest.TestCase):
         self.memory.config.update({'automatic_private_workspace_root': str(parent),
                                    'automatic_recall_scope': 'all', 'recall_limit': 10,
                                    'recall_bytes': 10000})
+        json_write(self.memory.layout['config'], self.memory.config)  # project-store.js reads the file
         context = self.memory.resolve(workspace)['relative'] + '/context'
         for source, label in [(context + '/MEMORY.md', 'own-secret'),
                               (context + '/checkpoints/old.md', 'checkpoint-secret'),
@@ -82,6 +83,65 @@ class Tests(unittest.TestCase):
                       'skill-secret', 'nested-secret', 'checkpoint-secret'):
             self.assertNotIn(label, output)
             self.assertNotIn(label, snapshot)
+
+    def test_private_store_never_loads_a_checkout_with_the_same_encoded_path(self):
+        parent = Path(self.tmp.name) / 'agents'
+        workspace = parent / 'team-one'
+        foreign = Path(self.tmp.name) / 'agents-team' / 'one'  # both paths encode to ...-agents-team-one
+        for path in (workspace, foreign):
+            (path / '.git').mkdir(parents=True)
+        self.memory.config['automatic_private_workspace_root'] = str(parent)
+        json_write(self.memory.layout['config'], self.memory.config)
+        shared = self.memory.resolve(foreign)
+        atomic(self.memory.locate(shared['relative'] + '/context/MEMORY.md'), 'Orchid beacon foreign-secret\n')
+        store = self.memory.private_store(workspace)
+        self.assertNotEqual(store['dir'], shared['dir'])
+        output = hooks.handle(self.memory, {'hook_event_name': 'SessionStart', 'source': 'startup',
+                                            'cwd': str(workspace), 'session_id': 'collide'})
+        self.assertNotIn('foreign-secret', output)
+
+    def test_private_store_name_fits_a_file_name(self):
+        parent = Path(self.tmp.name) / 'agents'
+        self.memory.config['automatic_private_workspace_root'] = str(parent)
+        json_write(self.memory.layout['config'], self.memory.config)
+        names = set()
+        for tail in 'ab':
+            workspace = parent / ('w' * 249 + tail)
+            workspace.mkdir(parents=True)
+            names.add(Path(self.memory.private_store(workspace)['dir']).name)
+        self.assertEqual(len(names), 2)
+        self.assertLessEqual(max(map(len, names)), 255)
+
+    def test_adopt_private_renames_the_old_store_once(self):
+        parent = Path(self.tmp.name) / 'agents'
+        workspace = parent / 'agent-one'
+        (workspace / '.git').mkdir(parents=True)
+        old = self.root / self.memory.resolve(workspace)['relative']  # resolved before the option exists
+        atomic(self.memory.locate(old.relative_to(self.root).as_posix() + '/context/MEMORY.md'), 'kept\n')
+        self.memory.config['automatic_private_workspace_root'] = str(parent)
+        json_write(self.memory.layout['config'], self.memory.config)
+        self.memory._stores.clear()
+        doctor = module('doctor', BASE / 'scripts/memory-doctor.py')
+        self.assertEqual(list(doctor.unadopted_private(self.memory)), [(workspace.resolve(), old, False)])
+        with patch.object(doctor, 'unadopted_private', return_value=[(Path('/x/a b;c'), old, False)]):
+            fix = [i['fix'] for i in doctor.diagnose(self.memory)['issues'] if i['type'] == 'private_store_not_adopted']
+        self.assertTrue(fix[0].endswith("--adopt-private '/x/a b;c'"), fix)
+        adopt = lambda path: subprocess.run(
+            ['node', str(BASE / 'hooks/project-store.js'), '--adopt-private', str(path)], text=True,
+            capture_output=True, env={**os.environ, 'AI_MEMORY_HOME': str(self.root)})
+        self.assertEqual(adopt(self.cwd).returncode, 1)  # not a private workspace
+        done = adopt(workspace)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.memory._stores.clear()
+        store = self.memory.private_store(workspace)
+        self.assertEqual((Path(store['dir']) / 'context/MEMORY.md').read_text(), 'kept\n')
+        self.assertFalse(old.exists())
+        self.assertEqual(list(doctor.unadopted_private(self.memory)), [])
+        old.mkdir()
+        self.assertEqual(adopt(workspace).returncode, 1)  # never overwrites the adopted store
+        fix = [i['fix'] for i in doctor.diagnose(self.memory)['issues'] if i['type'] == 'private_store_not_adopted']
+        self.assertEqual(len(fix), 1)  # an old store left beside the new one is still reported
+        self.assertIn('merge by hand', fix[0])
 
     def test_private_hook_rejects_workspace_escape_and_shared_binding(self):
         workspace, nested = self.private_fixture()

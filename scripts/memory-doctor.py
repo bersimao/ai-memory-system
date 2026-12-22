@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 from memory_core import Memory, CODE, VERSION, digest, json_read, read
@@ -110,6 +111,23 @@ def orphans(root):
     return sorted(pages - seen)
 
 
+def unadopted_private(memory):
+    """(workspace, old store, new store exists) still under the pre-namespace name: private sessions no longer read them."""
+    option = memory.config.get('automatic_private_workspace_root')
+    parent = Path(option).expanduser() if option else None
+    for path in sorted(parent.iterdir()) if parent and parent.is_dir() else []:
+        try:
+            workspace = memory.private_workspace(path)
+        except ValueError:
+            continue
+        if not workspace or not workspace.is_dir():
+            continue
+        store = memory.resolve(workspace)
+        old = memory.root / 'projects' / re.sub(r'[^a-zA-Z0-9-]', '-', str(workspace))
+        if store.get('private') and old.is_dir():
+            yield workspace, old, store['identity'] != 'new'
+
+
 def diagnose(memory):
     report = {'schema': VERSION, 'root': str(memory.root), 'runtime': {}, 'files': {}, 'issues': []}
     for executable in ['python3', 'node', 'claude', 'codex']:
@@ -153,6 +171,13 @@ def diagnose(memory):
     for path in (memory.state / 'journal').glob('*.json'):
         if json_read(path)['status'] != 'committed':
             report['issues'].append({'type': 'pending_transaction', 'path': str(path)})
+    for workspace, old, both in unadopted_private(memory):
+        report['issues'].append({'type': 'private_store_not_adopted', 'path': str(old), 'fix':
+                                 'the new store exists too: merge by hand, unless the old one is another checkout\'s'
+                                 if both else shlex.join(['node', str(CODE / 'hooks/project-store.js'), '--adopt-private', str(workspace)])})
+    # Without `sources` it defaults to the code root, so ANY checkout of this code selects the live memory.
+    if memory.layout['split'] and not memory.config.get('sources'):
+        report['issues'].append({'type': 'sources_not_configured', 'path': str(memory.layout['config'])})
     installed = json_read(memory.layout['config_dir'] / 'installation.json', {})
     for relative, expected in installed.get('files', {}).items():
         # install.sh copies, never links: a link (or a manifest path escaping the root) is drift, not something to follow.

@@ -29,7 +29,18 @@ const readJson = (p) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); }
 // to it: content+state in home, anchors beside the config, skills/JSONL in `sources`.
 // Otherwise the legacy single root (AI_MEMORY_HOME or the code root, ~/.claude).
 const CODE = path.resolve(__dirname, '..');
-const expand = (p) => (p && p.startsWith('~/') ? path.join(home, p.slice(2)) : p);
+// Same rules as Python's Path.expanduser(), which reads the same config: `~`, `~/x`, `~user/x`,
+// and an error for an unknown user. A literal `~user` dir here would split hooks and CLI in two stores.
+const expand = (p) => {
+  if (!p || p[0] !== '~') return p;
+  const [head] = p.split('/', 1);
+  if (head === '~') return path.join(home, p.slice(1));
+  let users = '';
+  try { users = fs.readFileSync('/etc/passwd', 'utf8'); } catch {}
+  const user = users.split('\n').map((l) => l.split(':')).find((f) => f[0] === head.slice(1));
+  if (!user || !user[5]) throw new Error(`cannot expand ${head}: no such user in /etc/passwd`);
+  return path.join(user[5], p.slice(head.length));
+};
 const realish = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
 const layout = () => {
   const cfgPath = process.env.AI_MEMORY_CONFIG ? expand(process.env.AI_MEMORY_CONFIG)
@@ -223,7 +234,33 @@ const onDiskCase = (p) => {
   return cur;
 };
 
-// Order: per-machine binding > this machine's own store for the path > the store the repo's
+// A private workspace (a direct child of the configured private root) gets its own namespace, keyed
+// by the canonical path. The plain encoding is lossy: /x/agents/team-one and /x/agents-team/one share
+// a name, so a private session could load another checkout's memory. An encoded absolute path starts
+// with '-', so it never equals a `private-` name.
+const privateStoreName = (dir) => {
+  const option = (readJson(LAYOUT.config) || {}).automatic_private_workspace_root;
+  if (!option) return '';
+  const real = realish(dir);
+  const parent = realish(path.resolve(expand(option)));
+  if (real === parent || path.dirname(real) !== parent) return '';
+  // The folder name is only a label (a file name holds 255 bytes); the hash is the identity.
+  return `private-${encodeProjectPath(path.basename(real)).slice(0, 64)}-${hash(real, 16)}`;
+};
+
+// Stores made before the private namespace keep the old name, and nothing proves who owns them.
+// The user confirms it by running this once per workspace.
+const adoptPrivate = (dir) => {
+  const { dir: target, anchor, private: isPrivate } = storeDir(dir);
+  if (!isPrivate) throw new Error(`${path.resolve(dir)} is not a private workspace`);
+  const old = path.join(PROJECTS, encodeProjectPath(anchor.dir));
+  if (!fs.existsSync(old)) throw new Error(`no old store ${old}`);
+  if (fs.existsSync(target)) throw new Error(`${target} already exists: merge by hand`);
+  fs.renameSync(old, target);
+  return { old, target };
+};
+
+// Order: per-machine binding > private namespace > this machine's own store for the path > the store the repo's
 // remote is registered to (another PC made it) > a new store named after the path.
 // transcriptPath is accepted for compatibility and ignored: Claude Code's dir name is the
 // LOCAL encoded cwd, exactly what made a second PC grow shadow stores.
@@ -232,6 +269,11 @@ const storeDir = (cwd, transcriptPath) => {
   const anchor = resolveAnchor(cwd);
   const bound = boundStore(path.resolve(cwd));
   if (bound) return { dir: path.join(PROJECTS, bound), anchor, identity: 'binding' };
+  const priv = privateStoreName(anchor.dir);
+  if (priv) {
+    const dir = path.join(PROJECTS, priv);
+    return { dir, anchor, identity: fs.existsSync(dir) ? 'path' : 'new', private: true };
+  }
   let local = path.join(PROJECTS, encodeProjectPath(anchor.dir));
   if (fs.existsSync(local)) return { dir: local, anchor, identity: 'path' };
   const cased = onDiskCase(anchor.dir);
@@ -269,7 +311,7 @@ const pin = (anchor, forDir) => {
 };
 
 module.exports = { encodeProjectPath, resolveAnchor, storeDir, demandsFor, demandServes, pin, isUnder, PROJECTS, LAYOUT, layout,
-  normalizeRemote, originRemote, register, bind, onDiskCase, REGISTRY };
+  normalizeRemote, originRemote, register, bind, onDiskCase, expand, adoptPrivate, REGISTRY };
 
 if (require.main === module) {
   const argv = process.argv;
@@ -287,20 +329,26 @@ if (require.main === module) {
     if (!store) { console.error('usage: --bind <store name> [--for <dir>]'); process.exit(1); }
     try { bind(store, forDir); } catch (e) { console.error(e.message); process.exit(1); }
     console.log(`bound ${path.resolve(forDir)} -> ${store} (this machine only: ${BINDINGS})`);
+  } else if (argv.includes('--adopt-private')) {
+    try {
+      const { old, target } = adoptPrivate(arg('--adopt-private') || process.cwd());
+      console.log(`moved ${old} -> ${target}`);
+    } catch (e) { console.error(e.message); process.exit(1); }
   } else if (argv.includes('--register')) {
     // Record this dir's git remote -> its current store, so another PC finds the same memory.
     const dir = arg('--register') || process.cwd();
-    const { dir: store, anchor, identity } = storeDir(dir);
-    if (identity !== 'path' && identity !== 'binding') {
+    const { dir: store, anchor, identity, private: isPrivate } = storeDir(dir);
+    // A private store in the registry would resolve for another clone of the same remote.
+    if (isPrivate || (identity !== 'path' && identity !== 'binding')) {
       console.log(JSON.stringify({ anchor: anchor.dir, store: path.basename(store), status: 'skipped', identity }));
     } else {
       console.log(JSON.stringify({ anchor: anchor.dir, store: path.basename(store), ...register(anchor.dir, path.basename(store)) }));
     }
   } else {
     const dir = arg('--resolve') || process.cwd();
-    const { dir: store, anchor, identity, remote, ambiguous } = storeDir(dir);
+    const { dir: store, anchor, identity, remote, ambiguous, private: isPrivate } = storeDir(dir);
     if (argv.includes('--json')) {
-      console.log(JSON.stringify({ dir: store, anchor, identity, remote, ambiguous, root: LAYOUT.root, state: LAYOUT.state,
+      console.log(JSON.stringify({ dir: store, anchor, identity, remote, ambiguous, private: isPrivate, root: LAYOUT.root, state: LAYOUT.state,
         demands: demandsFor(anchor.dir) }));
       process.exit(0);
     }

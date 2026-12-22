@@ -707,7 +707,9 @@ class Memory:
         if workspace is None:
             raise ValueError('private memory requires a dedicated workspace')
         store = self.resolve(workspace)
-        if store['anchor']['dir'] != str(workspace) or store['identity'] not in ('path', 'new'):
+        # `private` = the collision-free namespace; a plain encoded name may belong to another checkout.
+        if (not store.get('private') or store['anchor']['dir'] != str(workspace)
+                or store['identity'] not in ('path', 'new')):
             raise ValueError('private workspace resolved to a shared store')
         return store
 

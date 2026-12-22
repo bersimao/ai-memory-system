@@ -12,6 +12,14 @@ landed on `main`. Commit hashes are from this repo.
 - `sync-release.sh` is gone: the code here is generated from the maintainer's private source
   repository, with the allowlist and leak checks on that side. `install-memory.py` reads the file
   list from the new root `MANIFEST` (same 30 files).
+- Private workspaces (`automatic_private_workspace_root`) use a store named
+  `private-<folder>-<hash of the real path>`. The plain encoded name is lossy, so another checkout's
+  path could map to the same store and a private session could load its memory. **A store made before
+  this is no longer read by private sessions**: `memory-doctor.py` reports `private_store_not_adopted`
+  with the rename command (`project-store.js --adopt-private <workspace>`). Check its content first.
+- The hooks expand `~user` in the config like the CLI does; an unknown user is an error in both.
+- `memory-doctor.py` reports `sources_not_configured`: without `sources`, any checkout of the code
+  selects the live memory (see `docs/split-layout.md`).
 - `migration/merge-project-stores.py --collisions` (read-only) reports stores holding more than
   one anchor; `docs/retrieval-interface.md` documents `-c sdk`, `--auto` and `verified`.
 - New `mem move SRC DST` and `mem archive SRC`: a topic page moves whole (to another store, or to

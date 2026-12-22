@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from memory_core import Memory, atomic, digest, json_read, read
+from memory_core import Memory, atomic, digest, json_read, read, json_write
 
 
 def module(name, path):
@@ -79,6 +79,7 @@ class SemanticDaemonTests(unittest.TestCase):
     def test_private_daemon_filters_foreign_backend_hits_and_hook_requires_scope_ack(self):
         self.memory.config.update({'automatic_private_workspace_root': str(self.cwd.parent),
                                    'recall_hybrid': True, 'recall_semantic': True})
+        json_write(self.memory.layout['config'], self.memory.config)  # project-store.js reads the file
         own = self.memory.resolve(self.cwd)['relative'] + '/context/MEMORY.md'
         atomic(self.memory.path(own), 'Orchid beacon own-label\n')
         prompt = 'remember Orchid beacon'
