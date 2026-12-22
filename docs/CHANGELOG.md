@@ -9,6 +9,14 @@ landed on `main`. Commit hashes are from this repo.
 ## Unreleased (on `hmg`)
 
 **Upgrading** — what changes in behavior:
+- New `mem move SRC DST` and `mem archive SRC`: a topic page moves whole (to another store, or to
+  its store's `topics/archive/`), every relative link to it in curated pages is rewritten, and the
+  source is deleted, in one journaled transaction applied with `--reviewed`. The journal keeps the
+  deleted text, so recovery finishes an interrupted move and stops on an external edit. A `move`
+  usage event carries the page's salience history to the new path. `apply` recomputes the move under
+  the lock and refuses a proposal that went stale. A `[[stem]]` link the move would break refuses it.
+- `memory-doctor.py` reports `moved_stub` (a page whose body is a one- or two-line "moved" note)
+  instead of `orphan_page`: archive it with `mem archive`.
 - New optional config key `code`: names a deployed code root outside `sources` whose pinned
   `AI_MEMORY_HOME` maps to the live memory (see `docs/split-layout.md`). Without it nothing changes.
   `sync-release.sh` reads from that root when the key is set (`CLAUDE_HOME` still overrides it),

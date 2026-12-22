@@ -320,6 +320,10 @@ def quote_supported(quote, source):
 LINK = re.compile(r'(`[^`\n]*`)|(\]\()(?![A-Za-z][A-Za-z0-9+.-]*:|[/~#<$\\])([^)\s#]+)')
 
 
+# Targets of the link forms _relink leaves alone: `[x]: target` definitions and `](<target>)`.
+OTHER_LINK = re.compile(r'^\s*\[[^\]]+\]:\s*(<[^>\n]+>|[^\s<]+)|\]\((<[^>\n]+>)', re.M)
+
+
 # Link forms _relink cannot rebase: <...> targets, reference definitions, a paren inside the target.
 UNREBASABLE = re.compile(r'\]\(<|^\s*\[[^\]]+\]:\s*\S|\]\([^)\s]*\(')
 
@@ -880,6 +884,110 @@ class Memory:
         return dict(self.apply({'version': VERSION, 'changes': changes}), moved=[target])
 
     @staticmethod
+    def _store_of(relative):
+        """Store a logical path lives in: ('projects', name) or ('context',) for the global one."""
+        parts = Path(relative).parts
+        return tuple(parts[:2]) if parts[0] == 'projects' else ('context',)
+
+    def _curated_pages(self):
+        """Every writable curated page (logical path, text): global and project contexts, topics,
+        daily logs and checkpoints. Transcripts and anything behind a symlink are skipped."""
+        for ctx in [self.root / 'context', *sorted(self.root.glob('projects/*/context'))]:
+            for page in sorted(ctx.rglob('*.md')):
+                if not self.stored(page):
+                    continue
+                relative = self.logical(page)
+                try:
+                    self.path(relative)
+                except ValueError:
+                    continue
+                yield relative, read(page) or ''
+
+    def relocate(self, src, dst, reason='move page'):
+        """Proposal moving topic page `src` to `dst`, whole: the page byte for byte except its own
+        relative links (rebased so they name the same files from the new dir), and every relative link
+        to `src` in any curated page rewritten to `dst`. Applied with --reviewed like replace/archive.
+        apply() recomputes this under the lock, so a link added after prepare is never left behind.
+        Refused: a destination that exists, a page link that cannot be rebased, or a [[stem]] link the
+        move would stop resolving (archive excepted: archived pages are unindexed on purpose)."""
+        page = r'(?:context|projects/[^/]+/context)/topics/.+\.md'
+        for relative in (src, dst):
+            if not isinstance(relative, str) or not re.fullmatch(page, relative):
+                raise ValueError('move takes topic pages only (…/context/topics/*.md): ' + str(relative))
+            self.path(relative)
+        if src == dst:
+            raise ValueError('source and destination are the same page')
+        text = read(self.path(src))
+        if text is None:
+            raise ValueError(src + ' does not exist')
+        if self.path(dst).exists():
+            raise ValueError(dst + ' already exists: move never overwrites')
+        src_dir, dst_dir = posixpath.dirname(src), posixpath.dirname(dst)
+        exists = lambda target: target != src and (self.root / target).is_file()
+        if src_dir != dst_dir:
+            tied_lines = [line for line in text.splitlines() if tied(line, src_dir, lambda t: t == src or exists(t))]
+            if tied_lines:
+                raise ValueError('a link in the page cannot be rebased, fix it first: ' + tied_lines[0][:80])
+        def render(raw):
+            if _target(src_dir, raw) == src:  # a link from the page to itself follows it
+                return posixpath.relpath(dst, dst_dir)
+            # Same dir: the link already resolves, keep its bytes. Else rebase it as written (rebase_links).
+            return raw if src_dir == dst_dir else posixpath.relpath(posixpath.normpath(posixpath.join(src_dir, raw)), dst_dir)
+        moved = _relink(text, src_dir, render, lambda t: t == src or exists(t))
+        archived = '/topics/archive/' in '/' + dst
+        stem, home = Path(src).stem, self._store_of(src)
+        pages = list(self._curated_pages())
+        # [[x]] resolves to a topic page in the linking page's own store, else the global one; archived
+        # pages are unindexed, so never a target (the doctor's reading). Compared before and after.
+        is_topic = lambda r: re.match(r'(?:projects/[^/]+/)?context/topics/', r) and '/topics/archive/' not in '/' + r
+        before = {(self._store_of(r), Path(r).stem): r for r, _ in pages if is_topic(r)}
+        after = {k: v for k, v in before.items() if v != src}
+        if is_topic(dst):
+            after[(self._store_of(dst), Path(dst).stem)] = dst
+        def target(table, store, x):
+            return table.get((store, x)) or table.get((('context',), x))
+        wiki = lambda body: list(dict.fromkeys(t.strip() for t in re.findall(r'\[\[([^\]|#]+)', body)))
+        # Outgoing: the page's own [[x]] read from its old store, then from its new one (itself included).
+        mine = lambda t: dst if t == src else t
+        gone = [x for x in wiki(text) if target(before, home, x)
+                and mine(target(before, home, x)) != target(after, self._store_of(dst), x)]
+        if gone and not archived:
+            raise ValueError('[[' + gone[0] + ']] in the page would stop resolving, or name another page, from ' + dst + '; edit it first')
+        changes, unlinked = [], []
+        for relative, body in pages:
+            if relative == src:
+                continue
+            base = posixpath.dirname(relative)
+            new = _relink(body, base, lambda raw, base=base: posixpath.relpath(dst, base), lambda t: t == src)
+            # Forms _relink does not rewrite (reference definitions, <...> targets) would keep naming
+            # the deleted page: refuse rather than leave a broken link behind.
+            for m in OTHER_LINK.finditer(new):
+                raw = m.group(1) or m.group(2)
+                if _target(base, raw.strip('<>').split('#')[0]) == src:
+                    raise ValueError('a link to the page in ' + relative + ' has a form move cannot rewrite (' + raw + '); fix it first')
+            if new != body:
+                changes.append(self.change(relative, new, 'relocate', reason))
+            store = self._store_of(relative)
+            # Incoming: every [[x]] the move can affect (src's stem, dst's stem: dst may shadow a global
+            # page) must name the same page after, src read as dst.
+            # A link that resolved nowhere before is not broken by the move (it may even be fixed).
+            unlinked += [(relative, x) for x in sorted({stem, Path(dst).stem} & set(wiki(body)))
+                         if target(before, store, x) and mine(target(before, store, x)) != target(after, store, x)]
+        if unlinked and not archived:
+            raise ValueError(', '.join('[[' + x + ']] in ' + r for r, x in unlinked[:3]) + ' would stop resolving or name another page; edit those first')
+        changes.append(self.change(dst, moved, 'relocate', reason))
+        changes.append(self.change(src, None, 'relocate', reason))
+        return {'version': VERSION, 'relocate': {'from': src, 'to': dst}, 'changes': changes,
+                **({'wiki_links_left': [r for r, _ in unlinked]} if unlinked else {})}
+
+    def archive_page(self, src, reason='archive page'):
+        """relocate() into the store's topics/archive/: still searchable, unindexed on purpose."""
+        m = re.fullmatch(r'((?:context|projects/[^/]+/context)/topics)/(.+\.md)', src or '')
+        if not m or m.group(2).startswith('archive/'):
+            raise ValueError('archive takes a topic page outside topics/archive/: ' + str(src))
+        return self.relocate(src, m.group(1) + '/archive/' + m.group(2), reason)
+
+    @staticmethod
     def _event_key(e):
         """Identity of a logged event across the loose file and its packed archive line. `at` has
         microseconds; request_id names search/recall, + result_id open/feedback, file_path rag_edit,
@@ -968,11 +1076,23 @@ class Memory:
         cross = float(self.config.get('salience_cross_weight', 2))
         # A Read is the agent choosing the page, stronger evidence than being shown it.
         read_weight = float(self.config.get('salience_read_weight', 2))
+        # A moved page keeps its history: `move` events (relocate) rename older hits to the new path,
+        # followed through chains (a -> b -> c), in the order the moves happened.
+        # Only moves AFTER the event apply: a new page later made at the old path keeps its own uses.
+        moves = sorted(((e.get('at') or '', e['from'], e['to']) for e in events if e.get('event') == 'move'))
+        def follow(source, at):
+            for when, old, new in moves:
+                if when > (at or '') and source == old:
+                    source = new
+            return source
+        def current(h, at):
+            source = follow(h.get('source'), at) if moves else h.get('source')
+            return h if source == h.get('source') else {**h, 'source': source}
         by_request, by_id = {}, {}
         for e in events:
             if e.get('event') == 'search':
                 for h in e.get('hits', []):
-                    by_request[(e.get('request_id'), h['id'])] = by_id[h['id']] = h
+                    by_request[(e.get('request_id'), h['id'])] = by_id[h['id']] = current(h, e.get('at'))
         matched, shown, talked, read_once = [], [], set(), set()
         for e in events:
             if not e.get('session') or not e.get('at'):
@@ -980,7 +1100,7 @@ class Memory:
             at = dt.datetime.fromisoformat(e['at'])
             kind = e.get('event')
             if kind == 'search':
-                for h in e.get('hits', []):
+                for h in (current(h, e['at']) for h in e.get('hits', [])):
                     if h['source'].startswith(ctx + '/'):
                         if h.get('own', True):
                             # One prompt, one use: the hook logs its lexical and vector legs as two searches.
@@ -995,7 +1115,7 @@ class Memory:
                             shown.append((h, at, 1))
                 continue
             if kind == 'read':  # the agent opened the page with its Read tool (hooks/memory-read.py)
-                src = e.get('source') or ''
+                src = follow(e.get('source') or '', e['at'])
                 # One read per session and page: a long page read in three chunks, or read again after
                 # an edit, is one use, not four at double weight.
                 if src.startswith(ctx + '/') and (e['session'], src) not in read_once:
@@ -1256,34 +1376,39 @@ class Memory:
             if (digest(old) if old is not None else None) != change['before_sha256']:
                 raise ValueError('revision conflict: ' + relative)
             new = change['text']
-            if not isinstance(new, str) or len(new) > 1_000_000 or '\x00' in new:
+            operation = change.get('operation')
+            # None = delete the file: only a relocate removes its source page.
+            if new is None and operation == 'relocate':
+                if old is None:
+                    raise ValueError('nothing to delete: ' + relative)
+            elif not isinstance(new, str) or len(new) > 1_000_000 or '\x00' in new:
                 raise ValueError('invalid Markdown text')
             cap = self.cap(relative)
-            if cap is not None and len(new) > cap:
+            if cap is not None and new is not None and len(new) > cap:
                 fix = ('mem rebalance, then mem split if still over' if self.config.get('salience')
                        and re.fullmatch(r'projects/[^/]+/context/MEMORY[.]md', relative) else 'mem split')
                 raise ValueError(f'memory cap exceeded; free room first ({fix}): ' + relative)
             if not change.get('reason'):
                 raise ValueError('reason is required')
-            operation = change.get('operation')
-            if operation not in ('append', 'create', 'replace', 'archive', 'split', 'move'):
+            if operation not in ('append', 'create', 'replace', 'archive', 'split', 'move', 'relocate'):
                 raise ValueError('invalid operation')
             if operation == 'create' and old is not None:
                 raise ValueError('create target already exists')
             if operation == 'append' and not new.startswith(old or ''):
                 raise ValueError('append would modify existing content')
-            if operation in ('replace', 'archive') and not reviewed:
-                raise ValueError('replacement/archive requires --reviewed after reviewing the exact proposal')
+            if operation in ('replace', 'archive', 'relocate') and not reviewed:
+                raise ValueError('replacement/archive/move requires --reviewed after reviewing the exact proposal')
             # New material is checked; existing legacy text remains byte-for-byte.
             # A move's new material is checked below, once the whole batch is known.
             addition = new[len(old or ''):] if operation == 'append' else new
-            if operation not in ('split', 'move') and redact(addition) != addition:
+            # A relocate carries existing bytes; apply() checks it equals the recomputed move.
+            if operation not in ('split', 'move', 'relocate') and redact(addition) != addition:
                 raise ValueError('possible secret in proposed content')
             for source in change.get('evidence', []):
                 current = read(self.path(source['path']))
                 if current is None or digest(current) != source['sha256']:
                     raise ValueError('evidence changed: ' + source['path'])
-            prepared.append({**change, 'before': old, 'after_sha256': digest(new)})
+            prepared.append({**change, 'before': old, 'after_sha256': digest(new) if new is not None else None})
         # A split is a byte-preserving relocation, not an LLM rewrite.
         for c in prepared:
             if c['operation'] == 'split':
@@ -1333,22 +1458,55 @@ class Memory:
                 if h not in (c['before_sha256'], c['after_sha256']):
                     raise ValueError('recovery conflict; inspect journal ' + journal.name)
             for c in record['changes']:
-                atomic(self.path(c['path']), c['text'])
+                self._write(c['path'], c['text'])
+            self._log_relocate(record)
             record['status'] = 'committed'
             record['recovered_at'] = now()
             json_write(journal, record)
             self._settle(journal, record)
+
+    def _write(self, relative, text):
+        """Replace a live file atomically; text None removes it (a relocate's source page)."""
+        if text is None:
+            self.path(relative).unlink(missing_ok=True)
+        else:
+            atomic(self.path(relative), text)
+
+    def _log_relocate(self, record):
+        """Usage event naming the move, so _uses() credits the page's history to its new path.
+        Logged once the files are written; a recovered batch logs it again (aliases are idempotent)."""
+        move = record.get('relocate')
+        if move:
+            self.event({'event': 'move', 'from': move['from'], 'to': move['to']})
+
+    def _check_relocate(self, proposal):
+        """A relocate batch must be exactly the move relocate() computes now, under the lock: same
+        pages, same revisions, same text. A link to the page added since prepare fails it."""
+        changes = proposal['changes']
+        move = proposal.get('relocate')
+        if not move and not any(c.get('operation') == 'relocate' for c in changes):
+            return None
+        if not move or any(c.get('operation') != 'relocate' for c in changes):
+            raise ValueError('a relocate batch holds only relocate changes and names its move')
+        fresh = self.relocate(move['from'], move['to'])
+        key = lambda cs: sorted((c['path'], c['before_sha256'], c['text'] if c['text'] is not None else '\x00') for c in cs)
+        # The [[stem]] links an archive leaves behind are part of what was reviewed.
+        if key(changes) != key(fresh['changes']) or proposal.get('wiki_links_left') != fresh.get('wiki_links_left'):
+            raise ValueError('move changed since prepare (new link, edit or page); run it again')
+        return {'from': move['from'], 'to': move['to']}
 
     def apply(self, proposal, reviewed=False):
         if proposal.get('version') != VERSION:
             raise ValueError('unsupported proposal version')
         with self.lock():
             self._recover()
+            move = self._check_relocate(proposal)
             changes = self._validate(proposal['changes'], reviewed)
             transaction = uuid.uuid4().hex
             journal = self.state / 'journal' / (transaction + '.json')
             record = {'version': VERSION, 'id': transaction, 'created_at': now(),
-                      'status': 'prepared', 'reviewed': reviewed, 'changes': changes}
+                      'status': 'prepared', 'reviewed': reviewed, 'changes': changes,
+                      **({'relocate': move} if move else {})}
             json_write(journal, record)
             # Prepared record contains every original and intended result before
             # any live file is replaced. Recovery completes interrupted batches.
@@ -1356,7 +1514,8 @@ class Memory:
                 current = read(self.path(c['path']))
                 if (digest(current) if current is not None else None) != c['before_sha256']:
                     raise ValueError('external edit during transaction; inspect journal ' + transaction)
-                atomic(self.path(c['path']), c['text'])
+                self._write(c['path'], c['text'])
+            self._log_relocate(record)
             record['status'] = 'committed'
             record['committed_at'] = now()
             json_write(journal, record)
@@ -2006,6 +2165,13 @@ def main():
                                   ' on the first line of the one block holding FRAGMENT (index or cold file)')
         pin.add_argument('path')
         pin.add_argument('fragment')
+    move = commands.add_parser('move', help='propose moving a topic page whole, links to it rewritten; apply with --reviewed')
+    move.add_argument('path')
+    move.add_argument('destination')
+    move.add_argument('--reason', default='move page')
+    archive = commands.add_parser('archive', help="propose moving a topic page to its store's topics/archive/; apply with --reviewed")
+    archive.add_argument('path')
+    archive.add_argument('--reason', default='archive page')
     commands.add_parser('recover')
     commands.add_parser('report')
     args = parser.parse_args()
@@ -2045,6 +2211,10 @@ def main():
         result = memory.rebalance(args.path, dry_run=args.dry_run)
     elif args.command in ('pin', 'unpin'):
         result = memory.pin(args.path, args.fragment, args.command == 'pin')
+    elif args.command == 'move':
+        result = memory.relocate(args.path, args.destination, args.reason)
+    elif args.command == 'archive':
+        result = memory.archive_page(args.path, args.reason)
     elif args.command == 'recover':
         with memory.lock():
             memory._recover()

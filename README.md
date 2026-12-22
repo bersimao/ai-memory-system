@@ -136,12 +136,14 @@ denying prior work.
 ~/.claude/scripts/mem close-section projects/STORE/context/MEMORY.md "## Finished topic"
 ~/.claude/scripts/mem pin projects/STORE/context/MEMORY.md "fragment of the line to keep"
 ~/.claude/scripts/mem rebalance projects/STORE/context/MEMORY.md --dry-run
+~/.claude/scripts/mem move projects/A/context/topics/page.md projects/B/context/topics/page.md > /tmp/proposal.json
+~/.claude/scripts/mem archive projects/STORE/context/topics/old.md > /tmp/proposal.json   # then apply --reviewed
 ~/.claude/scripts/mem feedback REQUEST_ID:RESULT_ID relevant
 ~/.claude/scripts/mem report
 python3 ~/.claude/scripts/memory-doctor.py
 ```
 
-Corrections and archives need an exact reviewed proposal (`apply --reviewed`). Every
+Corrections, archives and page moves need an exact reviewed proposal (`apply --reviewed`). Every
 transaction keeps the original text and the intended replacement before touching a
 file; interrupted batches finish with `mem recover`, and conflicting external edits
 stop recovery for inspection. This is a cooperative writer lock, not an access

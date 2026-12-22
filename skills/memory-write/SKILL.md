@@ -48,6 +48,12 @@ movable it archives the index verbatim in `index-*.md`, linked from the new inde
 config `closed_heading`, default `## Closed`). Never compress facts to fit. Scheduled curation runs
 the same split.
 
+Moving a topic page (to another store, or out of the way): `mem move SRC DST > /tmp/p.json` or
+`mem archive SRC > /tmp/p.json` (to the store's `topics/archive/`), inspect, then
+`mem apply /tmp/p.json --reviewed`. The page moves whole, every relative link to it is rewritten,
+the source is deleted and its usage history follows it. Never cut a page down to a "moved to X"
+note by hand: the doctor reports such pages as `moved_stub`; archive them.
+
 Salience (opt-in, config `salience: true`; optional `salience_recent_days` limits it to stores with
 a recent session): curation keeps a project index's strongest lines (fresh, recalled, opened,
 recalled from another project counts double, or pinned with `mem pin RELATIVE_PATH "fragment"`)
