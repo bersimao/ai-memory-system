@@ -254,15 +254,6 @@ def anchor_of(cwd: str, cache: dict) -> str:
     return cache[cwd]
 
 
-def encode_store_of(cwds, cache) -> str:
-    """The store these sessions' anchors map to (they share one by construction)."""
-    for c in sorted(cwds):
-        a = anchor_of(c, cache)
-        if a is not None:
-            return encode(a)
-    return ""
-
-
 def report_collisions() -> int:
     """Group every session's ANCHOR by the store its encoding maps to.
 
@@ -291,19 +282,20 @@ def report_collisions() -> int:
             have_memory.add(name)
         cwds, errs = cwds_in(store)
         errors += errs
-        if cwds:
-            # Only SESSION data proves we enumerated this store's anchors. A
-            # marker cannot: two colliding projects share ONE store dir and so
-            # ONE .anchor, meaning a marker alone can never reveal the second
-            # anchor. Counting it as coverage would mark such a store "checked"
-            # while half of it is unknown — the false-clean bug again.
-            session_evidence.add(encode_store_of(cwds, cache))
         for c in sorted(cwds):
             a = anchor_of(c, cache)
             if a is None:
                 unresolved.append(c)
             else:
                 by_store.setdefault(encode(a), {}).setdefault(a, c)
+                # Only SESSION data proves we enumerated a store's anchors. A
+                # marker cannot: two colliding projects share ONE store dir and so
+                # ONE .anchor, meaning a marker alone can never reveal the second
+                # anchor. Counting it as coverage would mark such a store "checked"
+                # while half of it is unknown — the false-clean bug again. Every
+                # resolved anchor counts: a session that changed cwd across repos
+                # is evidence for each store it touched.
+                session_evidence.add(encode(a))
         # The .anchor marker is evidence too, and it outlives the .jsonl files
         # that Claude Code prunes at ~30 days.
         try:
@@ -311,8 +303,10 @@ def report_collisions() -> int:
                 rec = fh.read().rstrip("\n")
             if rec:
                 by_store.setdefault(encode(rec), {}).setdefault(rec, "(.anchor)")
-        except OSError:
+        except FileNotFoundError:
             pass
+        except OSError:
+            errors += 1  # an unreadable marker is missing evidence, not a clean store
 
     hits = 0
     for store_name, anchors in sorted(by_store.items()):
@@ -353,7 +347,7 @@ def report_collisions() -> int:
         if len(unchecked) > 10:
             print(f"  ... and {len(unchecked) - 10} more")
     if errors:
-        print(f"{errors} session file(s) could not be read.")
+        print(f"{errors} session file(s) or .anchor marker(s) could not be read.")
     if hits:
         return 1
     if unchecked or unresolved or errors:
