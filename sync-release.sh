@@ -15,7 +15,11 @@
 #   ./sync-release.sh --from-home copy live -> repo
 set -uo pipefail
 
-SRC="${CLAUDE_HOME:-$HOME/.claude}"
+# The live install: a deployed code root (~/.ai-core/memory, fed from this repo by an
+# installer) when present, else the classic ~/.claude. CLAUDE_HOME overrides both.
+if [ -n "${CLAUDE_HOME:-}" ]; then SRC="$CLAUDE_HOME"
+elif [ -d "$HOME/.ai-core/memory/scripts" ]; then SRC="$HOME/.ai-core/memory"
+else SRC="$HOME/.claude"; fi
 DST="$(cd "$(dirname "$0")" && pwd)"
 
 # The release surface copied from $SRC. With REPO_NATIVE and EXTRA_SCAN below, it

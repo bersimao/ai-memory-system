@@ -16,6 +16,14 @@ layout is active only when `~/.config/ai-memory/config.json` has a `home`; witho
 legacy one-root layout is used, unchanged. Logical paths (`context/..`, `projects/..`)
 are the same in both, so journal, usage and index entries stay valid across the move.
 
+**Code outside `~/.claude`.** Entry points that pin `AI_MEMORY_HOME` to their own code
+root (`scripts/mem`, the cron scripts) reach the split layout only when that root is
+`sources` or is named by the config key `code`. Deploying the code elsewhere (for example
+`~/.ai-core/memory/`) therefore needs `"code": "<that root>"` in `config.json`, written in
+the same step as the deploy. Any other root, such as a dev checkout, stays an isolated
+legacy root, so running its tests cannot touch the live memory. `sources` keeps pointing
+at the skills and Claude JSONL.
+
 ## Why
 
 - One memory for several harnesses (Claude Code, Codex) without living inside either
