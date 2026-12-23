@@ -24,6 +24,10 @@ landed on `main`. Commit hashes are from this repo.
   does not load the model under 2.3 GB of available memory and stops between batches under 600 MB;
   the run fails with an alert and the next one resumes. `memory-index.sh` marks it as the first
   process for the kernel's OOM killer.
+- `jsonl-to-transcript.py` no longer guesses a store when `project-store.js` fails (for example, no
+  `node` on the PATH of a systemd unit or cron job): it skips those sessions, names them in the log and
+  exits 1, so `distill.sh` raises its alert. Before, it wrote to a store named after the encoded
+  folder, which could bring back a renamed private store. **Check that the job's PATH includes `node`.**
 - `migration/merge-project-stores.py --collisions` (read-only) reports stores holding more than
   one anchor; `docs/retrieval-interface.md` documents `-c sdk`, `--auto` and `verified`.
 - New `mem move SRC DST` and `mem archive SRC`: a topic page moves whole (to another store, or to
