@@ -51,10 +51,11 @@ class Embedder:
         return vecs / np.linalg.norm(vecs, axis=1, keepdims=True)
 
 
-def batches(todo, batch=64, budget=8192, cap=1024):
+def batches(todo, batch=64, budget=2048, cap=1024):
     """Split length-sorted (id, text) rows so padded tokens per batch stay <= budget. A token is
     >= 1 char, so n * min(cap, longest chars) bounds it without tokenizing. Measured 2026-09-27:
-    64 x 1024 tokens asked onnxruntime for one 4 GiB buffer (32 x 1024 = 7.6 GB RSS); 8 x 1024 = 3.5 GB."""
+    64 x 1024 tokens asked onnxruntime for one 4 GiB buffer (32 x 1024 = 7.6 GB RSS); 8 x 1024 = 3.5 GB.
+    2 x 1024 = 1.7 GB (2026-12-22): 8 x 1024 ran an 8 GB host without swap out of memory."""
     part = []
     for row in todo:
         if part and (len(part) >= batch or (len(part) + 1) * min(cap, len(row[1])) > budget):
@@ -65,27 +66,54 @@ def batches(todo, batch=64, budget=8192, cap=1024):
         yield part
 
 
+def available_mb():
+    """Memory the kernel can hand out without swapping; None where /proc/meminfo does not exist."""
+    try:
+        with open('/proc/meminfo') as lines:
+            return next((int(line.split()[1]) // 1024 for line in lines if line.startswith('MemAvailable:')), None)
+    except OSError:
+        return None
+
+
+def require_memory(need, done=0):
+    """Stop before the kernel has to kill something: the batches already committed are kept."""
+    free = available_mb()
+    if free is not None and free < need:
+        raise MemoryError(f'{free} MB available, {need} MB needed; {done} chunks embedded, the next run resumes')
+
+
+LOAD_MB, BATCH_MB = 2300, 600  # model + one full batch peaks at 1.7 GB; floor between batches
+
+
 def index_vectors(memory, collection, embedder=None, batch=64, progress=None):
     """Embed chunks of `collection` that have no vector for this model (T3.2 indexing: changed
     chunks only - a re-chunked doc gets new rows, and the cascade dropped the old vectors)."""
     import numpy as np
-    embedder = embedder or Embedder()
+    model = embedder.model if embedder else EMBED_MODEL
     db = memory.sdk_db(create=True)
-    todo = db.execute("SELECT c.id, c.heading || char(10) || c.content FROM chunks c JOIN docs d ON d.id = c.doc_id "
-                      "LEFT JOIN vectors v ON v.chunk_id = c.id AND v.model = ? WHERE d.collection = ? AND v.chunk_id IS NULL",
-                      (embedder.model, collection)).fetchall()
-    todo.sort(key=lambda r: len(r[1]))                  # similar lengths per batch = less padding
-    done = 0
-    for part in batches(todo, batch):
-        vecs = embedder.embed([t for _, t in part])
-        with db:                                        # commit per batch: an interrupted run keeps its progress
-            db.executemany('INSERT OR REPLACE INTO vectors(chunk_id, model, dim, blob) VALUES (?, ?, ?, ?)',
-                           [(cid, embedder.model, vecs.shape[1], vec.astype(np.float16).tobytes()) for (cid, _), vec in zip(part, vecs)])
-        done += len(part)
-        if progress:
-            progress(done, len(todo))
-    db.close()
-    return {'embedded': done, 'model': embedder.model}
+    try:
+        todo = db.execute("SELECT c.id, c.heading || char(10) || c.content FROM chunks c JOIN docs d ON d.id = c.doc_id "
+                          "LEFT JOIN vectors v ON v.chunk_id = c.id AND v.model = ? WHERE d.collection = ? AND v.chunk_id IS NULL",
+                          (model, collection)).fetchall()
+        guard = embedder is None                            # a passed-in embedder is already in memory
+        if guard and todo:
+            require_memory(LOAD_MB)
+            embedder = Embedder()
+        todo.sort(key=lambda r: len(r[1]))                  # similar lengths per batch = less padding
+        done = 0
+        for part in batches(todo, batch):
+            if guard:
+                require_memory(BATCH_MB, done)
+            vecs = embedder.embed([t for _, t in part])
+            with db:                                        # commit per batch: an interrupted run keeps its progress
+                db.executemany('INSERT OR REPLACE INTO vectors(chunk_id, model, dim, blob) VALUES (?, ?, ?, ?)',
+                               [(cid, model, vecs.shape[1], vec.astype(np.float16).tobytes()) for (cid, _), vec in zip(part, vecs)])
+            done += len(part)
+            if progress:
+                progress(done, len(todo))
+    finally:
+        db.close()
+    return {'embedded': done, 'model': model}
 
 
 def _allowed(memory, cwd, scope, domain, collection):

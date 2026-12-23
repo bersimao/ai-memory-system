@@ -1834,9 +1834,28 @@ class SqliteEngineTests(unittest.TestCase):
         parts = list(self.semantic.batches(rows))
         self.assertEqual([r for p in parts for r in p], rows)
         for part in parts:
-            self.assertLessEqual(len(part) * min(1024, max(len(t) for _, t in part)), 8192)
+            self.assertLessEqual(len(part) * min(1024, max(len(t) for _, t in part)), 2048)
             self.assertLessEqual(len(part), 64)
-        self.assertEqual(len(parts[-2]), 8)                 # 1024-token chunks: 8 per batch, not 64
+        self.assertEqual(len(parts[-2]), 2)                 # 1024-token chunks: 2 per batch, not 64
+
+    def test_index_vectors_stops_on_low_memory_and_resumes(self):
+        stub, free = StubEmbedder(), []
+        run = lambda: self.semantic.index_vectors(self.memory, 'curated', batch=1)
+        with patch.object(self.semantic, 'Embedder', return_value=stub) as load, \
+                patch.object(self.semantic, 'EMBED_MODEL', stub.model), \
+                patch.object(self.semantic, 'available_mb', side_effect=lambda: free.pop(0)):
+            free[:] = [100]
+            with self.assertRaisesRegex(MemoryError, '100 MB available'):
+                run()
+            load.assert_not_called()                        # refused before the model takes its memory
+            free[:] = [9000, 9000, 100]
+            with self.assertRaisesRegex(MemoryError, '1 chunks embedded'):
+                run()
+            free[:] = [None, None]                          # no /proc/meminfo: no guard
+            self.assertEqual(run()['embedded'], 1)          # the first batch was kept
+            load.reset_mock()
+            self.assertEqual(run()['embedded'], 0)          # nothing to embed: neither checked nor loaded
+            load.assert_not_called()
 
     def test_index_vectors_embeds_only_chunks_without_a_vector(self):
         stub = StubEmbedder()
@@ -2591,7 +2610,7 @@ class Salience(unittest.TestCase):
         # No heir: born today with no uses, it ties NEW and the later line keeps its place.
         self.assertEqual(self.demoted(), [rewritten.strip()[:90]])
         self.assertNotIn('aliases', self.entry(rewritten))
-        self.assertEqual(self.entry(rewritten)['first_seen'], __import__('datetime').date.today().isoformat())
+        self.assertEqual(self.entry(rewritten)['first_seen'], __import__('datetime').datetime.now(__import__('datetime').timezone.utc).date().isoformat())  # stored in UTC
 
     def test_one_old_entry_has_one_heir(self):
         twin = self.OLD.replace('alpha', 'alpho')

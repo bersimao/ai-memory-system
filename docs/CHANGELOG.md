@@ -20,6 +20,10 @@ landed on `main`. Commit hashes are from this repo.
 - The hooks expand `~user` in the config like the CLI does; an unknown user is an error in both.
 - `memory-doctor.py` reports `sources_not_configured`: without `sources`, any checkout of the code
   selects the live memory (see `docs/split-layout.md`).
+- The vector indexer uses less memory: long chunks go 2 per batch (about 1.7 GB peak, was 3.5 GB). It
+  does not load the model under 2.3 GB of available memory and stops between batches under 600 MB;
+  the run fails with an alert and the next one resumes. `memory-index.sh` marks it as the first
+  process for the kernel's OOM killer.
 - `migration/merge-project-stores.py --collisions` (read-only) reports stores holding more than
   one anchor; `docs/retrieval-interface.md` documents `-c sdk`, `--auto` and `verified`.
 - New `mem move SRC DST` and `mem archive SRC`: a topic page moves whole (to another store, or to

@@ -36,7 +36,8 @@ fi
 # WSL went OOM on 2026-09-27. Own alert, because nothing else reads cron.log.
 . "$R/cron/alert.sh"
 for coll in curated transcripts; do
-  if ( ulimit -v 10000000; timeout 2h /usr/bin/python3 "$R/scripts/memory-index.py" --root "$AI_MEMORY_HOME" --collection "$coll" ) \
+  # First in line for the kernel's OOM killer: on 2026-12-22 it killed a desktop session instead.
+  if ( ulimit -v 10000000; echo 1000 2>/dev/null >/proc/self/oom_score_adj; timeout 2h /usr/bin/python3 "$R/scripts/memory-index.py" --root "$AI_MEMORY_HOME" --collection "$coll" ) \
       >>"$LOG" 2>&1; then
     alert_ok "SQLITE-INDEX ALERT $coll" "$coll reindexado e embutido" || pre_rc=1
   else
