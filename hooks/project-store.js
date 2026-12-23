@@ -58,7 +58,6 @@ const layout = () => {
     return { root: cfgHome, state: expand(cfg.state) || path.join(cfgHome, 'state'), configDir: path.dirname(cfgPath),
       config: cfgPath, sources, claudeProjects: expand(cfg.claude_projects) || path.join(sources, 'projects'),
       anchors: path.join(path.dirname(cfgPath), 'store-anchors.json'), bindings: path.join(path.dirname(cfgPath), 'store-bindings.json'),
-      demands: path.join(sources, 'data', 'demands.json'),
       code: CODE, split: true };
   }
   const r = realish(expand(explicit) || path.join(home, '.claude'));
@@ -66,13 +65,12 @@ const layout = () => {
   return { root: r, state, configDir: state, config: path.join(state, 'config.json'), sources: r,
     claudeProjects: path.join(r, 'projects'), anchors: path.join(r, 'data', 'store-anchors.json'),
     bindings: path.join(r, 'data', 'store-bindings.json'),
-    demands: path.join(r, 'data', 'demands.json'), code: CODE, split: false };
+    code: CODE, split: false };
 };
 const LAYOUT = layout();
 const root = LAYOUT.root;
 const PROJECTS = path.join(root, 'projects');
 const ANCHORS = LAYOUT.anchors;
-const DEMANDS = LAYOUT.demands;
 
 // Claude Code's own project-dir encoding: everything outside [A-Za-z0-9-] → '-'.
 const encodeProjectPath = (p) => p.replace(/[^a-zA-Z0-9-]/g, '-');
@@ -290,18 +288,6 @@ const storeDir = (cwd, transcriptPath) => {
   return { dir: local, anchor, identity: 'new' };
 };
 
-// A demand lives in this anchor when its workdir, or any component in `workdirs`
-// (combined / multi-repo demands), is the anchor or nests with it.
-const demandServes = (d, anchor) =>
-  [d.workdir, ...(d.workdirs || []).map((w) => w.workdir)]
-    .some((w) => w && (isUnder(w, anchor) || isUnder(anchor, w)));
-
-// Demands registered against this anchor — the index of what lives in this repo.
-const demandsFor = (anchor) => {
-  const reg = readJson(DEMANDS);
-  return ((reg && reg.demands) || []).filter((d) => demandServes(d, anchor));
-};
-
 const pin = (anchor, forDir) => {
   const map = readJson(ANCHORS) || {};
   map[path.resolve(forDir)] = path.resolve(anchor);
@@ -310,7 +296,7 @@ const pin = (anchor, forDir) => {
   return map;
 };
 
-module.exports = { encodeProjectPath, resolveAnchor, storeDir, demandsFor, demandServes, pin, isUnder, PROJECTS, LAYOUT, layout,
+module.exports = { encodeProjectPath, resolveAnchor, storeDir, pin, isUnder, PROJECTS, LAYOUT, layout,
   normalizeRemote, originRemote, register, bind, onDiskCase, expand, adoptPrivate, REGISTRY };
 
 if (require.main === module) {
@@ -349,13 +335,11 @@ if (require.main === module) {
     const dir = arg('--resolve') || process.cwd();
     const { dir: store, anchor, identity, remote, ambiguous, private: isPrivate } = storeDir(dir);
     if (argv.includes('--json')) {
-      console.log(JSON.stringify({ dir: store, anchor, identity, remote, ambiguous, private: isPrivate, root: LAYOUT.root, state: LAYOUT.state,
-        demands: demandsFor(anchor.dir) }));
+      console.log(JSON.stringify({ dir: store, anchor, identity, remote, ambiguous, private: isPrivate, root: LAYOUT.root, state: LAYOUT.state }));
       process.exit(0);
     }
     console.log(`cwd:    ${path.resolve(dir)}`);
     console.log(`anchor: ${anchor.dir} (${anchor.source})`);
     console.log(`store:  ${store} (${identity}${remote ? ' ' + remote : ''})`);
-    for (const d of demandsFor(anchor.dir)) console.log(`demand: ${d.name} [${d.client}] ${d.status || ''}`);
   }
 }

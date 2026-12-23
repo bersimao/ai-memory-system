@@ -24,6 +24,14 @@ landed on `main`. Commit hashes are from this repo.
   does not load the model under 2.3 GB of available memory and stops between batches under 600 MB;
   the run fails with an alert and the next one resumes. `memory-index.sh` marks it as the first
   process for the kernel's OOM killer.
+- The demands registry is gone from the memory system: `data/demands.json`, the config keys
+  `demand_status_command` and `demand_inactive_statuses`, the `demand:` lines of `project-store.js
+  --resolve`, and the demand-note hint of the daily-log nudge. In its place, the optional config key
+  `project_context_command` (an argv list) runs at session start with the project's anchor directory
+  appended, and its output joins the snapshot (see `docs/split-layout.md`). **If you used the registry,
+  point that key at a command that prints what you want to see.**
+- `migration/merge-project-stores.py --collapse` takes the repos from `--anchor DIR` (repeatable), and
+  `register-remotes.py` no longer reads the registry; use `--root` to add folders.
 - `jsonl-to-transcript.py` no longer guesses a store when `project-store.js` fails (for example, no
   `node` on the PATH of a systemd unit or cron job): it skips those sessions, names them in the log and
   exits 1, so `distill.sh` raises its alert. Before, it wrote to a store named after the encoded

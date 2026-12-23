@@ -3,7 +3,7 @@
 
 A store's name is its encoded anchor path, which is not reversible, so the anchor dirs are
 recovered from what recorded a cwd: Claude Code JSONL (`cwd` field), Codex rollouts
-(`session_meta`), demands.json workdirs, store pins, and git repos under each --root.
+(`session_meta`), store pins, and git repos under each --root.
 Each candidate is resolved with project-store.js on THIS machine; it is registered only when it resolves to an existing store.
 First writer wins, so re-running is safe.
 
@@ -52,11 +52,6 @@ def candidates(layout, roots):
         cwd = first_cwd(roll, lambda e: (e.get('payload') or {}).get('cwd') if e.get('type') == 'session_meta' else None)
         if cwd:
             found.add(cwd)
-    demands = json.loads(Path(layout['demands']).read_text()) if Path(layout['demands']).is_file() else {}
-    for d in demands.get('demands', []):
-        for w in [d.get('workdir'), *[x.get('workdir') for x in d.get('workdirs') or []]]:
-            if w:
-                found.add(w)
     anchors = json.loads(Path(layout['anchors']).read_text()) if Path(layout['anchors']).is_file() else {}
     found.update(anchors)
     # Repos with no recent session log: any git repo under the given roots (depth 4).

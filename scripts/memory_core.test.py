@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 from unittest.mock import patch
@@ -854,57 +855,61 @@ class Tests(unittest.TestCase):
         self.assertIn('--bind', text)
         self.assertNotIn('--pin', text)
 
-    def demand(self, status='in progress', command=None):
-        note = Path(self.tmp.name) / 'note.md'
-        note.write_text(f'---\nstatus: {status}\n---\n# Demand\n')
-        json_write(self.root / 'data/demands.json', {'demands': [
-            {'name': 'Demo demand', 'client': 'ACME', 'note': str(note), 'workdir': str(self.cwd)},
-            {'name': 'Elsewhere', 'client': 'X', 'workdir': str(Path(self.tmp.name) / 'other')}]})
-        cfg = {'demand_inactive_statuses': ['Closed']}
-        if command:
-            cfg['demand_status_command'] = command
-        json_write(self.memory.layout['config'], cfg)
+    def context_command(self, *argv, **config):
+        json_write(self.memory.layout['config'], {'project_context_command': list(argv), **config})
         return Memory(self.root)
 
-    def test_demands_listed_and_status_command_runs_only_at_startup(self):
-        script = Path(self.tmp.name) / 'status.py'
-        script.write_text('import json,sys,pathlib\npathlib.Path(sys.argv[0]).with_suffix(".ran").write_text(" ".join(sys.argv[1:]))\n'
-                          'print(json.dumps([{"demand": n, "line": "todo: 1/2"} for n in sys.argv[1:]]))\n')
-        memory = self.demand(command=[sys.executable, str(script)])
-        plain = memory.snapshot(self.cwd)['text']
-        self.assertIn('**Demo demand** [ACME]: in progress', plain)
-        self.assertNotIn('Elsewhere', plain, 'only demands served by this anchor')
-        self.assertNotIn('todo:', plain)
+    def test_project_context_runs_only_at_startup_with_the_anchor(self):
+        script = Path(self.tmp.name) / 'context.py'
+        script.write_text('import sys,pathlib\npathlib.Path(sys.argv[0]).with_suffix(".ran").write_text("|".join(sys.argv[1:]))\n'
+                          'print("## Status\\n- item one")\n')
+        memory = self.context_command(sys.executable, str(script), '--short')
+        self.assertNotIn('item one', memory.snapshot(self.cwd)['text'])
         self.assertFalse(script.with_suffix('.ran').exists(), 'mem snapshot never runs the command')
-        text = memory.snapshot(self.cwd, startup=True)['text']
-        self.assertIn('  todo: 1/2', text)
-        self.assertEqual(script.with_suffix('.ran').read_text(), 'Demo demand')
+        self.assertIn('\n## Status\n- item one\n', memory.snapshot(self.cwd, startup=True)['text'])
+        self.assertEqual(script.with_suffix('.ran').read_text(), '--short|' + memory.resolve(self.cwd)['anchor']['dir'])
 
-    def test_demand_status_failure_is_shown_and_inactive_demands_are_skipped(self):
-        memory = self.demand(command=[sys.executable, '-c', 'import sys; sys.exit("boom")'])
-        self.assertIn('demand status failed: boom', memory.snapshot(self.cwd, startup=True)['text'])
-        memory = self.demand(status='closed', command=[sys.executable, '-c', 'import sys; sys.exit("boom")'])
-        text = memory.snapshot(self.cwd, startup=True)['text']
-        self.assertIn(': closed', text)
-        self.assertNotIn('failed', text, 'an inactive demand never runs the command')
+    def test_project_context_never_runs_for_a_private_workspace(self):
+        memory = self.context_command('echo', 'item one')
+        with patch.object(memory, 'private_store', side_effect=memory.resolve):
+            self.assertNotIn('item one', memory.snapshot(self.cwd, startup=True, private=True)['text'])
 
-    def test_demand_status_timeout_with_partial_stderr_keeps_the_snapshot(self):
-        memory = self.demand(command=['true'])
-        memory.resolve(self.cwd)  # cached: the patch below must hit only the status command
-        error = subprocess.TimeoutExpired(['x'], 3, stderr=b'partial warning\n')
-        with patch.object(memory_core.subprocess, 'run', side_effect=error):
+    def test_project_context_failure_is_one_visible_line(self):
+        for argv, expected in (
+                ((sys.executable, '-c', 'import sys; sys.exit("first\\nboom")'), 'project context command failed: boom'),
+                ((sys.executable, '-c', 'import sys; sys.exit(3)'), 'project context command failed: exit 3'),
+                (('/nonexistent/command',), 'project context command failed: ')):
+            text = self.context_command(*argv).snapshot(self.cwd, startup=True)['text']
+            self.assertIn(expected, text)
+            self.assertNotIn('first', text)
+        json_write(self.memory.layout['config'], {'project_context_command': 'echo not-a-list'})
+        self.assertIn('must be a list of strings', Memory(self.root).snapshot(self.cwd, startup=True)['text'])
+
+    def test_project_context_empty_output_adds_nothing(self):
+        plain = Memory(self.root).snapshot(self.cwd, startup=True)['text']
+        self.assertEqual(self.context_command('true').snapshot(self.cwd, startup=True)['text'], plain)
+
+    def test_project_context_timeout_kills_the_children_too(self):
+        # The child keeps the output pipe open: killing only the shell would wait the whole 30 s.
+        memory = self.context_command('sh', '-c', 'sleep 30 & wait')
+        started = time.monotonic()
+        with patch.object(memory_core, 'PROJECT_CONTEXT_SECONDS', 0.5):
             text = memory.snapshot(self.cwd, startup=True)['text']
-        self.assertIn('demand status failed: partial warning', text)
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertIn('project context command failed: no answer in 0.5 s', text)
+
+    def test_project_context_is_capped_and_redacted(self):
+        text = self.context_command(sys.executable, '-c', 'print("password=hunter2hunter2"); print("\u00e9" * 4000)').snapshot(
+            self.cwd, startup=True)['text']
+        self.assertIn('[project context truncated]', text)
+        self.assertLess(text.count('\u00e9'), 1501)
+        self.assertNotIn('hunter2hunter2', text)
 
     def test_startup_notes_count_against_the_budget(self):
-        memory = self.demand()
-        reg = json_read(self.root / 'data/demands.json')
-        reg['demands'][0]['name'] = 'Long demand ' * 80  # notes alone exceed the budget
-        json_write(self.root / 'data/demands.json', reg)
-        memory = Memory(self.root)
-        self.assertLessEqual(len(memory.snapshot(self.cwd, 600)['text'].encode()), 600)
-        self.assertLessEqual(len(memory.snapshot(self.cwd, 512)['text'].encode()), 512)
-        self.assertIn('startup notes', [o['source'] for o in memory.snapshot(self.cwd, 600)['manifest']['omitted']])
+        memory = self.context_command(sys.executable, '-c', 'print("x" * 900)')
+        for budget in (600, 512):
+            self.assertLessEqual(len(memory.snapshot(self.cwd, budget, startup=True)['text'].encode()), budget)
+        self.assertIn('startup notes', [o['source'] for o in memory.snapshot(self.cwd, 600, startup=True)['manifest']['omitted']])
 
     def test_session_start_registers_the_store_without_waiting(self):
         base = {'cwd': str(self.cwd), 'session_id': 's', 'hook_event_name': 'SessionStart'}

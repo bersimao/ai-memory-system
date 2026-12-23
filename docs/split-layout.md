@@ -36,6 +36,11 @@ made before this rule keeps its old name and private sessions stop reading it:
 (`project-store.js --adopt-private <workspace>`). Check that its content belongs to that
 workspace first.
 
+**Project context (optional).** `project_context_command` in `config.json` is an argv list. At
+session start the CLI runs it with the project's anchor directory appended and adds its output to
+the snapshot, for example `["/usr/local/bin/project-status", "--short"]`. It has 5 seconds and
+3,000 bytes; a failure shows as one line. It never runs for a private workspace or in `mem snapshot`.
+
 ## Why
 
 - One memory for several harnesses (Claude Code, Codex) without living inside either

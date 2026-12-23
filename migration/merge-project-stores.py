@@ -17,12 +17,12 @@ Until the hooks anchored the store to the git repo root, a session started in
 .../sap-api/3-Queue/AcademicQueue got its own memory, invisible to a session at
 the repo root. --collapse finds those and folds them back:
 
-    ./merge-project-stores.py --collapse           # dry run
-    ./merge-project-stores.py --collapse --apply
+    ./merge-project-stores.py --collapse --anchor ~/repos/app [--anchor ...]   # dry run
+    ./merge-project-stores.py --collapse --anchor ~/repos/app --apply
     ./merge-project-stores.py --collisions   # read-only: stores holding 2+ anchors
 
-Anchors come from the demand registry (~/.claude/data/demands.json): each
-workdir's git root. Subdirectory stores are matched by walking the real
+Anchors are the directories passed with --anchor (repeatable), each taken to its
+git root. Subdirectory stores are matched by walking the real
 subtree and encoding each directory, so a sibling repo whose name merely starts
 with the anchor's name is never swallowed. Stores whose directory no longer
 exists fall back to a name-prefix match and are flagged for review.
@@ -147,19 +147,12 @@ def git_root(path_: str) -> str:
         return ""
 
 
-def anchors_from_registry() -> dict:
-    """{encoded anchor name: real anchor path} — one per registered demand repo."""
-    reg = os.path.expanduser("~/.claude/data/demands.json")
-    try:
-        demands = json.load(open(reg, encoding="utf-8"))["demands"]
-    except Exception:
-        return {}
+def anchors_from(dirs) -> dict:
+    """{encoded anchor name: real anchor path} — one per --anchor directory."""
     out = {}
-    for d in demands:
-        wd = d.get("workdir")
-        if not wd or not os.path.isdir(wd):
-            continue
-        root = git_root(wd) or wd
+    for d in dirs:
+        path_ = os.path.abspath(os.path.expanduser(d))
+        root = git_root(path_) or path_
         out[encode(root)] = root
     return out
 
@@ -179,9 +172,9 @@ def subdir_names(root: str, max_depth: int = 5):
             yield encode(os.path.join(dirpath, d))
 
 
-def collapse_plan() -> list:
+def collapse_plan(dirs) -> list:
     """[(store, anchor_store, note)] for stores that are subdirectories of a repo."""
-    anchors = anchors_from_registry()
+    anchors = anchors_from(dirs)
     stores = {n for n in os.listdir(PROJECTS) if os.path.isdir(os.path.join(PROJECTS, n))}
     plan, claimed = [], set()
 
@@ -363,11 +356,18 @@ def main() -> int:
     ap.add_argument("--apply", action="store_true", help="perform the moves")
     ap.add_argument("--collapse", action="store_true",
                     help="fold per-subdirectory stores into their repo store")
+    ap.add_argument("--anchor", action="append", default=[], metavar="DIR",
+                    help="with --collapse: a repo whose subdirectory stores are folded (repeatable)")
     ap.add_argument("--collisions", action="store_true",
                     help="read-only: report stores holding more than one anchor")
     args = ap.parse_args()
     if args.collisions and (args.collapse or args.apply):
         ap.error("--collisions is read-only and runs alone")
+    if args.collapse != bool(args.anchor):
+        ap.error("--collapse needs at least one --anchor DIR, and --anchor only works with it")
+    for d in args.anchor:
+        if not os.path.isdir(os.path.expanduser(d)):
+            ap.error(f"--anchor: not a directory: {d}")
 
     if args.collisions:
         return report_collisions()
@@ -375,7 +375,7 @@ def main() -> int:
     moved = identical = collisions = 0
 
     if args.collapse:
-        plan = collapse_plan()
+        plan = collapse_plan(args.anchor)
         if not plan:
             print("No subdirectory stores found.")
             return 0

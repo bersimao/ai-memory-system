@@ -15,7 +15,7 @@ What moves (logical paths unchanged, so journal/usage/index entries stay valid):
   ~/.claude/data/memory-system/**         -> ~/.ai-memory/state/**   (minus config + installation manifest)
   data/memory-system/config.json, installation.json, data/memory.env, data/store-anchors.json
                                           -> ~/.config/ai-memory/   (outside every agent-writable dir)
-What stays: skills/, references/, Claude JSONL (~/.claude/projects/*/*.jsonl), code, demands.json.
+What stays: skills/, references/, Claude JSONL (~/.claude/projects/*/*.jsonl), code.
 """
 import argparse
 import contextlib
