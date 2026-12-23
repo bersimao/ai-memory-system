@@ -23,6 +23,8 @@ run() {
   cat >"$R/scripts/memory-index.py" <<'EOF'
 import os, sys
 open(os.path.join(sys.argv[sys.argv.index('--root') + 1], 'calls'), 'a').write(sys.argv[-1] + '\n')
+if sys.argv[-1] != 'sdk' and os.path.exists('/proc/self/oom_score_adj') and open('/proc/self/oom_score_adj').read().strip() != '1000':
+    sys.exit('the indexer must be the first OOM victim')
 EOF
   local g
   for g in "$@"; do : >"$R/$g"; done

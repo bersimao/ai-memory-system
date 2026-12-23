@@ -21,8 +21,20 @@ root (`scripts/mem`, the cron scripts) reach the split layout only when that roo
 `sources` or is named by the config key `code`. Deploying the code elsewhere (for example
 `/opt/ai-memory/`) therefore needs `"code": "<that root>"` in `config.json`, written in
 the same step as the deploy. Any other root, such as a dev checkout, stays an isolated
-legacy root, so running its tests cannot touch the live memory. `sources` keeps pointing
-at the skills and Claude JSONL.
+legacy root, **as long as the config sets `sources`**. Without that key, `sources` defaults
+to the root of whichever copy of the code is running, so a dev checkout's `scripts/mem`
+selects the live memory. Always set it; `memory-doctor.py` reports `sources_not_configured`
+when it is missing. `sources` keeps pointing at the skills and Claude JSONL.
+
+`~`, `~/x` and `~user/x` expand the same way in the hooks and in the CLI. The hooks look
+users up in `/etc/passwd` only; an unknown user is an error, never a literal path.
+
+**Private workspaces.** Each direct child of `automatic_private_workspace_root` has a store
+named `private-<folder>-<hash of its real path>`, which no other path can produce. A store
+made before this rule keeps its old name and private sessions stop reading it:
+`memory-doctor.py` reports `private_store_not_adopted` with the command that renames it
+(`project-store.js --adopt-private <workspace>`). Check that its content belongs to that
+workspace first.
 
 ## Why
 

@@ -37,7 +37,7 @@ const cwd = input.cwd || process.env.CLAUDE_PROJECT_DIR || '.';
 
 // Private sessions use the provider's history. Do not import their turns into
 // persistent project memory, even if the final event reports a different cwd.
-const { storeDir, LAYOUT, isUnder } = require('./project-store.js');
+const { storeDir, LAYOUT, isUnder, expand } = require('./project-store.js');
 if (typeof input.session_id === 'string' && input.session_id) {
   const sessionKey = crypto.createHash('sha256').update(input.session_id).digest('hex').slice(0, 24);
   const marker = path.join(LAYOUT.state, 'private-sessions', `${sessionKey}.json`);
@@ -52,7 +52,7 @@ if (fs.existsSync(LAYOUT.config)) {
   try {
     const cfg = JSON.parse(fs.readFileSync(LAYOUT.config, 'utf8'));
     if (cfg.automatic_private_workspace_root) {
-      const root = path.resolve(cfg.automatic_private_workspace_root.replace(/^~\//, require('os').homedir() + '/'));
+      const root = path.resolve(expand(cfg.automatic_private_workspace_root));
       const realRoot = fs.existsSync(root) ? fs.realpathSync(root) : root;
       const lexicalCwd = path.resolve(cwd);
       const markers = Object.entries(cfg.automatic_private_environment || {});

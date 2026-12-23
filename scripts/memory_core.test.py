@@ -52,6 +52,7 @@ class Tests(unittest.TestCase):
         self.memory.config.update({'automatic_private_workspace_root': str(parent),
                                    'automatic_recall_scope': 'all', 'recall_limit': 10,
                                    'recall_bytes': 10000})
+        json_write(self.memory.layout['config'], self.memory.config)  # project-store.js reads the file
         context = self.memory.resolve(workspace)['relative'] + '/context'
         for source, label in [(context + '/MEMORY.md', 'own-secret'),
                               (context + '/checkpoints/old.md', 'checkpoint-secret'),
@@ -82,6 +83,85 @@ class Tests(unittest.TestCase):
                       'skill-secret', 'nested-secret', 'checkpoint-secret'):
             self.assertNotIn(label, output)
             self.assertNotIn(label, snapshot)
+
+    def test_private_store_never_loads_a_checkout_with_the_same_encoded_path(self):
+        parent = Path(self.tmp.name) / 'agents'
+        workspace = parent / 'team-one'
+        foreign = Path(self.tmp.name) / 'agents-team' / 'one'  # both paths encode to ...-agents-team-one
+        for path in (workspace, foreign):
+            (path / '.git').mkdir(parents=True)
+        self.memory.config['automatic_private_workspace_root'] = str(parent)
+        json_write(self.memory.layout['config'], self.memory.config)
+        shared = self.memory.resolve(foreign)
+        atomic(self.memory.locate(shared['relative'] + '/context/MEMORY.md'), 'Orchid beacon foreign-secret\n')
+        store = self.memory.private_store(workspace)
+        self.assertNotEqual(store['dir'], shared['dir'])
+        output = hooks.handle(self.memory, {'hook_event_name': 'SessionStart', 'source': 'startup',
+                                            'cwd': str(workspace), 'session_id': 'collide'})
+        self.assertNotIn('foreign-secret', output)
+
+    def test_private_store_name_fits_a_file_name(self):
+        parent = Path(self.tmp.name) / 'agents'
+        self.memory.config['automatic_private_workspace_root'] = str(parent)
+        json_write(self.memory.layout['config'], self.memory.config)
+        names = set()
+        for tail in 'ab':
+            workspace = parent / ('w' * 249 + tail)
+            workspace.mkdir(parents=True)
+            names.add(Path(self.memory.private_store(workspace)['dir']).name)
+        self.assertEqual(len(names), 2)
+        self.assertLessEqual(max(map(len, names)), 255)
+        doctor = module('doctor', BASE / 'scripts/memory-doctor.py')
+        self.assertEqual(list(doctor.unadopted_private(self.memory)), [])  # its old name is too long to exist
+
+    def test_private_store_is_never_registered_even_through_a_binding(self):
+        parent = Path(self.tmp.name) / 'agents'
+        workspace = parent / 'agent-one'
+        for repo in (workspace, self.cwd):
+            (repo / '.git').mkdir(parents=True, exist_ok=True)
+            (repo / '.git/config').write_text('[remote "origin"]\n\turl = git@github.com:example/demo.git\n')
+        self.memory.config['automatic_private_workspace_root'] = str(parent)
+        json_write(self.memory.layout['config'], self.memory.config)
+        store = Path(self.memory.private_store(workspace)['dir'])
+        store.mkdir(parents=True)
+        run = lambda *args: subprocess.run(
+            ['node', str(BASE / 'hooks/project-store.js'), *args], text=True, capture_output=True, check=True,
+            env={**os.environ, 'AI_MEMORY_HOME': str(self.root)}).stdout
+        run('--bind', store.name, '--for', str(self.cwd))
+        for repo in (workspace, self.cwd):
+            self.assertEqual(json.loads(run('--register', str(repo)))['status'], 'skipped')
+        self.assertFalse((self.root / 'registry').exists())
+
+    def test_adopt_private_renames_the_old_store_once(self):
+        parent = Path(self.tmp.name) / 'agents'
+        workspace = parent / 'agent-one'
+        (workspace / '.git').mkdir(parents=True)
+        old = self.root / self.memory.resolve(workspace)['relative']  # resolved before the option exists
+        atomic(self.memory.locate(old.relative_to(self.root).as_posix() + '/context/MEMORY.md'), 'kept\n')
+        self.memory.config['automatic_private_workspace_root'] = str(parent)
+        json_write(self.memory.layout['config'], self.memory.config)
+        self.memory._stores.clear()
+        doctor = module('doctor', BASE / 'scripts/memory-doctor.py')
+        self.assertEqual(list(doctor.unadopted_private(self.memory)), [(workspace.resolve(), old, False)])
+        with patch.object(doctor, 'unadopted_private', return_value=[(Path('/x/a b;c'), old, False)]):
+            fix = [i['fix'] for i in doctor.diagnose(self.memory)['issues'] if i['type'] == 'private_store_not_adopted']
+        self.assertTrue(fix[0].endswith("--adopt-private '/x/a b;c'"), fix)
+        adopt = lambda path: subprocess.run(
+            ['node', str(BASE / 'hooks/project-store.js'), '--adopt-private', str(path)], text=True,
+            capture_output=True, env={**os.environ, 'AI_MEMORY_HOME': str(self.root)})
+        self.assertEqual(adopt(self.cwd).returncode, 1)  # not a private workspace
+        done = adopt(workspace)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.memory._stores.clear()
+        store = self.memory.private_store(workspace)
+        self.assertEqual((Path(store['dir']) / 'context/MEMORY.md').read_text(), 'kept\n')
+        self.assertFalse(old.exists())
+        self.assertEqual(list(doctor.unadopted_private(self.memory)), [])
+        old.mkdir()
+        self.assertEqual(adopt(workspace).returncode, 1)  # never overwrites the adopted store
+        fix = [i['fix'] for i in doctor.diagnose(self.memory)['issues'] if i['type'] == 'private_store_not_adopted']
+        self.assertEqual(len(fix), 1)  # an old store left beside the new one is still reported
+        self.assertIn('merge by hand', fix[0])
 
     def test_private_hook_rejects_workspace_escape_and_shared_binding(self):
         workspace, nested = self.private_fixture()
@@ -1754,9 +1834,28 @@ class SqliteEngineTests(unittest.TestCase):
         parts = list(self.semantic.batches(rows))
         self.assertEqual([r for p in parts for r in p], rows)
         for part in parts:
-            self.assertLessEqual(len(part) * min(1024, max(len(t) for _, t in part)), 8192)
+            self.assertLessEqual(len(part) * min(1024, max(len(t) for _, t in part)), 2048)
             self.assertLessEqual(len(part), 64)
-        self.assertEqual(len(parts[-2]), 8)                 # 1024-token chunks: 8 per batch, not 64
+        self.assertEqual(len(parts[-2]), 2)                 # 1024-token chunks: 2 per batch, not 64
+
+    def test_index_vectors_stops_on_low_memory_and_resumes(self):
+        stub, free = StubEmbedder(), []
+        run = lambda: self.semantic.index_vectors(self.memory, 'curated', batch=1)
+        with patch.object(self.semantic, 'Embedder', return_value=stub) as load, \
+                patch.object(self.semantic, 'EMBED_MODEL', stub.model), \
+                patch.object(self.semantic, 'available_mb', side_effect=lambda: free.pop(0)):
+            free[:] = [100]
+            with self.assertRaisesRegex(MemoryError, '100 MB available'):
+                run()
+            load.assert_not_called()                        # refused before the model takes its memory
+            free[:] = [9000, 9000, 100]
+            with self.assertRaisesRegex(MemoryError, '1 chunks embedded'):
+                run()
+            free[:] = [None, None]                          # no /proc/meminfo: no guard
+            self.assertEqual(run()['embedded'], 1)          # the first batch was kept
+            load.reset_mock()
+            self.assertEqual(run()['embedded'], 0)          # nothing to embed: neither checked nor loaded
+            load.assert_not_called()
 
     def test_index_vectors_embeds_only_chunks_without_a_vector(self):
         stub = StubEmbedder()
@@ -2511,7 +2610,7 @@ class Salience(unittest.TestCase):
         # No heir: born today with no uses, it ties NEW and the later line keeps its place.
         self.assertEqual(self.demoted(), [rewritten.strip()[:90]])
         self.assertNotIn('aliases', self.entry(rewritten))
-        self.assertEqual(self.entry(rewritten)['first_seen'], __import__('datetime').date.today().isoformat())
+        self.assertEqual(self.entry(rewritten)['first_seen'], __import__('datetime').datetime.now(__import__('datetime').timezone.utc).date().isoformat())  # stored in UTC
 
     def test_one_old_entry_has_one_heir(self):
         twin = self.OLD.replace('alpha', 'alpho')

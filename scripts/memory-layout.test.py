@@ -77,6 +77,30 @@ with tempfile.TemporaryDirectory() as tmp:
           (mem_home, mem_home / 'state', home / '.config/ai-memory/store-anchors.json'), json.dumps(js))
     check('split: config file is outside the home', not Path(py['config']).is_relative_to(mem_home))
 
+    # 2b. Python and js expand `~` and `~user` alike; an unknown user fails on both sides.
+    import pwd
+    me = pwd.getpwuid(os.getuid())
+    for value in ('~', '~/m', f'~{me.pw_name}/m', f'~{me.pw_name}'):
+        cfg.write_text(json.dumps({'home': value, 'sources': str(sources)}))
+        check(f'expand {value.replace(me.pw_name, "user")}: python and js agree',
+              py_layout(base)['root'] == js_layout(base)['root'], f"{py_layout(base)['root']} {js_layout(base)['root']}")
+    cfg.write_text(json.dumps({'home': '~no-such-user-xyz/m', 'sources': str(sources)}))
+    for side in (py_layout, js_layout):
+        try:
+            side(base)
+            check(f'unknown ~user fails: {side.__name__}', False)
+        except subprocess.CalledProcessError:
+            check(f'unknown ~user fails: {side.__name__}', True)
+
+    # 2c. No `sources`: a checkout selects the live memory, and the doctor says so.
+    doctor = lambda: [i['type'] for i in json.loads(subprocess.run(
+        [sys.executable, str(FAKE / 'scripts/memory-doctor.py')], env=base, text=True, capture_output=True,
+        check=True).stdout)['issues']]
+    cfg.write_text(json.dumps({'home': str(mem_home)}))
+    check('doctor: missing sources reported', 'sources_not_configured' in doctor())
+    cfg.write_text(json.dumps({'home': str(mem_home), 'sources': str(sources), 'claude_projects': str(sources / 'projects')}))
+    check('doctor: configured sources is quiet', 'sources_not_configured' not in doctor())
+
     # 3. Legacy hook pin AI_MEMORY_HOME=<sources> maps to the live home, on both sides.
     pinned = {**base, 'AI_MEMORY_HOME': str(sources)}
     check('pin ~/.claude: python maps to home', Path(py_layout(pinned)['root']) == mem_home)
