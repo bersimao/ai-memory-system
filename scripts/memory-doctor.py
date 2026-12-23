@@ -124,7 +124,8 @@ def unadopted_private(memory):
             continue
         store = memory.resolve(workspace)
         old = memory.root / 'projects' / re.sub(r'[^a-zA-Z0-9-]', '-', str(workspace))
-        if store.get('private') and old.is_dir():
+        # A name over 255 bytes cannot exist, and asking raises ENAMETOOLONG before Python 3.14.
+        if store.get('private') and len(old.name) <= 255 and old.is_dir():
             yield workspace, old, store['identity'] != 'new'
 
 

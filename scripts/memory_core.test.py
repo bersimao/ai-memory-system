@@ -111,6 +111,26 @@ class Tests(unittest.TestCase):
             names.add(Path(self.memory.private_store(workspace)['dir']).name)
         self.assertEqual(len(names), 2)
         self.assertLessEqual(max(map(len, names)), 255)
+        doctor = module('doctor', BASE / 'scripts/memory-doctor.py')
+        self.assertEqual(list(doctor.unadopted_private(self.memory)), [])  # its old name is too long to exist
+
+    def test_private_store_is_never_registered_even_through_a_binding(self):
+        parent = Path(self.tmp.name) / 'agents'
+        workspace = parent / 'agent-one'
+        for repo in (workspace, self.cwd):
+            (repo / '.git').mkdir(parents=True, exist_ok=True)
+            (repo / '.git/config').write_text('[remote "origin"]\n\turl = git@github.com:example/demo.git\n')
+        self.memory.config['automatic_private_workspace_root'] = str(parent)
+        json_write(self.memory.layout['config'], self.memory.config)
+        store = Path(self.memory.private_store(workspace)['dir'])
+        store.mkdir(parents=True)
+        run = lambda *args: subprocess.run(
+            ['node', str(BASE / 'hooks/project-store.js'), *args], text=True, capture_output=True, check=True,
+            env={**os.environ, 'AI_MEMORY_HOME': str(self.root)}).stdout
+        run('--bind', store.name, '--for', str(self.cwd))
+        for repo in (workspace, self.cwd):
+            self.assertEqual(json.loads(run('--register', str(repo)))['status'], 'skipped')
+        self.assertFalse((self.root / 'registry').exists())
 
     def test_adopt_private_renames_the_old_store_once(self):
         parent = Path(self.tmp.name) / 'agents'

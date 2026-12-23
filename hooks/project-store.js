@@ -337,9 +337,10 @@ if (require.main === module) {
   } else if (argv.includes('--register')) {
     // Record this dir's git remote -> its current store, so another PC finds the same memory.
     const dir = arg('--register') || process.cwd();
-    const { dir: store, anchor, identity, private: isPrivate } = storeDir(dir);
-    // A private store in the registry would resolve for another clone of the same remote.
-    if (isPrivate || (identity !== 'path' && identity !== 'binding')) {
+    const { dir: store, anchor, identity } = storeDir(dir);
+    // A private store in the registry would resolve for another clone of the same remote. By name:
+    // a manual --bind reaches one too.
+    if (path.basename(store).startsWith('private-') || (identity !== 'path' && identity !== 'binding')) {
       console.log(JSON.stringify({ anchor: anchor.dir, store: path.basename(store), status: 'skipped', identity }));
     } else {
       console.log(JSON.stringify({ anchor: anchor.dir, store: path.basename(store), ...register(anchor.dir, path.basename(store)) }));
