@@ -252,13 +252,11 @@ def main():
         print(report)
         return
     resume = config.get('weekly_check_workdir', '')
-    demands = json_read(memory.layout['demands'], {})
-    demand = next((d['name'] for d in (demands if isinstance(demands, list) else demands.get('demands', [])) if isinstance(d, dict) and d.get('workdir') == resume), None)
     bench_line = summary.get('error') and 'falhou' or 'recall@5 %.0f%%, absent_ok %.0f%%, p50 %s ms' % (
         summary['recall@5'] * 100, summary['absent_ok'] * 100, summary['p50_ms'])
     entry = '\n'.join([
         '- [ ] #parked **[memoria] %s %s** ^sfl-%s' % (TITLE, today, now.strftime('%Y%m%d-%H%M')),
-        '\t- **Retomar em:** ' + ' · '.join(x for x in (demand and '[[' + demand + ']]', resume and '`' + resume + '`') if x),
+        '\t- **Retomar em:** ' + (resume and '`' + resume + '`'),
         '\t- **Capturado:** %s — timer semanal (`memory-weekly-check.py`), sem sessão' % now.strftime('%Y-%m-%d %H:%M'),
         '\t- **Sintoma:** bench léxico: %s. Recalls 7d: %s, acima do piso antes dos gates %s, injetados %s, hook p50 %s ms / p95 %s ms.%s' % (
             bench_line, stats['recalls'], stats['over_floor'], stats['injected'], stats['p50_ms'], stats['p95_ms'],

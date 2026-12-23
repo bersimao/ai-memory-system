@@ -19,6 +19,7 @@ import posixpath
 import urllib.parse
 import re
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -29,6 +30,7 @@ import uuid
 
 VERSION = 1
 CODE = Path(__file__).resolve().parent.parent
+PROJECT_CONTEXT_SECONDS, PROJECT_CONTEXT_BYTES = 5, 3000  # limits of `project_context_command`
 STOP_WORDS = set('the a an and or to of in is it that this we you i our have has had was were been be do does did would could should how what when where with about considering problem solved remember data info information de da do dos das e o a os as um uma que em para por com no na nos nas foi era ja se como qual isso nosso nossa voce sobre problema resolvido lembrar'.split())
 # Function words, en + pt, modeled on the Snowball stop lists (written from memory, not byte-identical)
 # plus chat filler. A technical corpus makes IDF rate them rare ("algo", "pronto", "chegar"): a 36-term
@@ -142,17 +144,13 @@ def layout(root=None):
                 'config': cfg_path, 'config_dir': cfg_path.parent, 'sources': sources,
                 'claude_projects': Path(cfg.get('claude_projects') or sources / 'projects').expanduser(),
                 'env': cfg_path.parent / 'memory.env', 'anchors': cfg_path.parent / 'store-anchors.json',
-                'demands': sources / 'data' / 'demands.json', 'code': CODE, 'split': True}
+                'code': CODE, 'split': True}
     r = Path(explicit or Path.home() / '.claude').expanduser().resolve()
     state = r / 'data' / 'memory-system'
     return {'root': r, 'state': state, 'config': state / 'config.json', 'config_dir': state, 'sources': r,
             'claude_projects': r / 'projects', 'env': r / 'data' / 'memory.env',
-            'anchors': r / 'data' / 'store-anchors.json', 'demands': r / 'data' / 'demands.json',
+            'anchors': r / 'data' / 'store-anchors.json',
             'code': CODE, 'split': False}
-
-
-def fold(text):
-    return ''.join(c for c in unicodedata.normalize('NFKD', str(text).casefold()) if not unicodedata.combining(c))
 
 
 def similarity(a, b):
@@ -1908,11 +1906,11 @@ class Memory:
 
     def startup_notes(self, store, startup=False):
         """Session-start notes about where this project's memory lives: a store from another PC,
-        a renamed or second repo of the same project, and the demands registered for it. Each is
-        a question for the user, never an action. `startup` allows the side-effecting demand status
-        command (it may record state); `mem snapshot` and tests run without it."""
+        or a renamed or second repo of the same project. Each is a question for the user, never an
+        action. `startup` adds the output of the configured project context command, which may record
+        state; `mem snapshot` never runs it."""
         hint = self.other_machine_hint(store) or self.rename_hint(store)
-        return hint + self.demands_note(store, startup)
+        return hint + (self.project_context(store) if startup else '')
 
     @staticmethod
     def _has_content(ctx):
@@ -1963,46 +1961,38 @@ class Memory:
                 "Never pin without asking: merging two projects' memory is a worse error than leaving them apart. "
                 "If this is a new project that merely sits next door, ignore this.\n")
 
-    def demands_note(self, store, startup=False):
-        """Demands registered for this anchor (demands file, matched by project-store.js). Optional
-        `demand_status_command` in config: argv run once with the active demand names appended,
-        printing JSON [{"demand", "line"}]; only at session start, capped at 3 s, a failure is shown.
-        `demand_inactive_statuses`: note statuses that skip the command."""
-        demands = store.get('demands') or []
-        if not demands:
+    def project_context(self, store):
+        """Optional `project_context_command` in config: argv run with the anchor dir appended; its
+        output joins the session-start snapshot as is. A failure is shown, never hidden: a silent
+        miss reads as "nothing to report"."""
+        command = self.config.get('project_context_command')
+        if not command:
             return ''
-
-        def status(note):
-            text = (read(Path(note).expanduser()) or '') if note else ''
-            match = re.match(r'---\n(.*?)(?:\n---|\Z)', text, re.S)
-            found = match and re.search(r'^status:\s*(.+)$', match.group(1), re.M)
-            return found.group(1).strip().strip('\'"') if found else ''
-
-        statuses = {d.get('name'): status(d.get('note')) for d in demands}
-        inactive = {fold(s) for s in self.config.get('demand_inactive_statuses', [])}
-        command = self.config.get('demand_status_command')
-        lines = {}
-        active = [d['name'] for d in demands if d.get('note') and fold(statuses[d['name']]) not in inactive]
-        if startup and command and active:
-            try:
-                out = subprocess.run([*map(os.path.expanduser, command), *active], capture_output=True, text=True, timeout=3, check=True).stdout
-                lines = {r['demand']: r['line'] for r in json.loads(out)}
-            except Exception as error:  # shown, never hidden: a silent miss reads as "nothing pending"
-                why = getattr(error, 'stderr', None) or ''
-                if isinstance(why, bytes):  # TimeoutExpired keeps raw bytes even with text=True
-                    why = why.decode('utf-8', 'replace')
-                why = (why or str(error)).strip().splitlines()
-                lines = {n: 'demand status failed: ' + (why[-1] if why else type(error).__name__)[:120] for n in active}
-        body = ''
-        for d in demands:
-            body += f"- **{d.get('name')}** [{d.get('client', '')}]: {statuses[d.get('name')] or 'no status'}\n"
-            if d.get('note'):
-                body += f"  note: {d['note']}\n"
-            if d.get('workdir') and d['workdir'] != store['anchor']['dir']:
-                body += f"  workdir: {d['workdir']}\n"
-            if lines.get(d.get('name')):
-                body += f"  {lines[d['name']]}\n"
-        return '\nDemands on this project (from the demands registry):\n' + body
+        failed = '\nproject context command failed: '
+        if not isinstance(command, list) or not all(isinstance(a, str) for a in command):
+            return failed + 'project_context_command must be a list of strings\n'
+        try:
+            # Its own process group: killing only the command would leave a child holding the pipe,
+            # and the session start would wait for that child instead of the timeout.
+            with subprocess.Popen([*map(os.path.expanduser, command), store['anchor']['dir']], stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True) as process:
+                try:
+                    out, err = process.communicate(timeout=PROJECT_CONTEXT_SECONDS)
+                except subprocess.TimeoutExpired:
+                    with contextlib.suppress(ProcessLookupError):
+                        os.killpg(process.pid, signal.SIGKILL)
+                    return failed + f'no answer in {PROJECT_CONTEXT_SECONDS} s\n'
+        except OSError as error:
+            return failed + redact(str(error))[:200] + '\n'
+        if process.returncode:
+            why = err.decode('utf-8', 'replace').strip().splitlines()
+            return failed + redact(why[-1] if why else f'exit {process.returncode}')[:200] + '\n'
+        text = redact(out.decode('utf-8', 'replace').strip())
+        if not text:
+            return ''
+        if len(text.encode()) > PROJECT_CONTEXT_BYTES:
+            text = text.encode()[:PROJECT_CONTEXT_BYTES].decode('utf-8', 'ignore') + '\n[project context truncated]'
+        return '\n' + text + '\n'
 
     def other_machine_hint(self, store):
         """This project's store is empty, but a store for a folder with the same name has content:

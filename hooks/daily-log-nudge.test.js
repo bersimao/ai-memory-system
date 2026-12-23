@@ -25,50 +25,24 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'daily-log-nudge-test-'));
 const memDir = path.join(tmp, 'context', 'memory');
 fs.mkdirSync(memDir, { recursive: true });
 
-// no log yesterday, no demand -> no hints
+// no log yesterday -> no hints
 assert.deepStrictEqual(
-  buildLinkHints({ projectDir: tmp, yesterday: '2026-08-27', demands: [] }),
+  buildLinkHints({ projectDir: tmp, yesterday: '2026-08-27' }),
   []
 );
 
 // yesterday's log exists -> hinted
 fs.writeFileSync(path.join(memDir, '2026-08-27.md'), '# 2026-08-27\ncontent\n');
 assert.deepStrictEqual(
-  buildLinkHints({ projectDir: tmp, yesterday: '2026-08-27', demands: [] }),
+  buildLinkHints({ projectDir: tmp, yesterday: '2026-08-27' }),
   ['link the previous day with [[2026-08-27]]']
 );
 
 // empty (zero-byte) log doesn't count as existing
 fs.writeFileSync(path.join(memDir, '2026-08-26.md'), '');
 assert.deepStrictEqual(
-  buildLinkHints({ projectDir: tmp, yesterday: '2026-08-26', demands: [] }),
+  buildLinkHints({ projectDir: tmp, yesterday: '2026-08-26' }),
   []
-);
-
-// demand note -> hinted by basename, extension stripped
-assert.deepStrictEqual(
-  buildLinkHints({
-    projectDir: tmp,
-    yesterday: '2026-08-25', // no log for this date
-    demands: [{ note: '/vault/Ajuste Saldo PN.md' }],
-  }),
-  ['link the demand note with [[Ajuste Saldo PN]]']
-);
-
-// a demand with no note is skipped, not crashed on
-assert.deepStrictEqual(
-  buildLinkHints({ projectDir: tmp, yesterday: '2026-08-25', demands: [{ note: null }] }),
-  []
-);
-
-// both hints combine
-assert.deepStrictEqual(
-  buildLinkHints({
-    projectDir: tmp,
-    yesterday: '2026-08-27',
-    demands: [{ note: '/vault/Ajuste Saldo PN.md' }],
-  }),
-  ['link the previous day with [[2026-08-27]]', 'link the demand note with [[Ajuste Saldo PN]]']
 );
 
 // --- what counts as a user turn ---

@@ -47,19 +47,15 @@ const previousLocalDate = (d) => {
 // most cross-references on their own (8/9 real [[links]] in this vault were
 // found by semantic search alone from a query that never named the target).
 // The exception is what semantic search structurally cannot reach: yesterday's
-// log has no shared vocabulary to embed a similarity against, and a demand's
-// vault note lives outside the memory index entirely. Both are one lookup,
+// log has no shared vocabulary to embed a similarity against. It is one lookup,
 // no new detection machinery. Deep/opportunistic cross-linking stays manual.
-const buildLinkHints = ({ projectDir, yesterday, demands }) => {
+const buildLinkHints = ({ projectDir, yesterday }) => {
   const hints = [];
   try {
     if (fs.statSync(path.join(projectDir, 'context', 'memory', `${yesterday}.md`)).size > 0) {
       hints.push(`link the previous day with [[${yesterday}]]`);
     }
   } catch { /* no log yesterday, nothing to link */ }
-  for (const d of demands) {
-    if (d.note) hints.push(`link the demand note with [[${path.basename(d.note, '.md')}]]`);
-  }
   return hints;
 };
 
@@ -123,20 +119,16 @@ function main() {
   const flag = path.join(os.tmpdir(), `claude-daily-log-nudge-${sessionId}`);
 
   // Same anchor as the snapshot/transcript-capture: the repo, not the cwd.
-  let projectDir, anchorDir;
-  const { storeDir, demandsFor } = require('./project-store.js');
+  let projectDir;
+  const { storeDir } = require('./project-store.js');
   try {
-    const store = storeDir(input.cwd || process.cwd(), transcriptPath);
-    projectDir = store.dir;
-    anchorDir = store.anchor.dir;
+    projectDir = storeDir(input.cwd || process.cwd(), transcriptPath).dir;
   } catch { process.exit(0); }
 
   const today = localDate(new Date());
   const dlog = path.join(projectDir, 'context', 'memory', `${today}.md`);
   const yesterday = previousLocalDate(new Date());
-  let demands = [];
-  try { demands = demandsFor(anchorDir); } catch { /* registry unavailable, skip */ }
-  const linkHints = buildLinkHints({ projectDir, yesterday, demands });
+  const linkHints = buildLinkHints({ projectDir, yesterday });
 
   // Today's log already exists? Then there is nothing to nudge. (If it is
   // partial, the backfill now extends it — see cron/backfill-daily-logs.sh.)
