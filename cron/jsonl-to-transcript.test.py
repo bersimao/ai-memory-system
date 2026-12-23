@@ -188,5 +188,54 @@ with tempfile.TemporaryDirectory() as root:
         fresh.subprocess.run = real_run
     check("resolver: store name carries no identity tag", name == "-home-alice-ai-demo", repr(name))
 
+    class Empty:
+        returncode, stdout, stderr = 0, '{"dir": ""}', ""
+    fresh._store_cache.clear()
+    fresh.subprocess.run = lambda args, **kw: Empty()
+    try:
+        name = fresh.resolve_store(src_root)
+    finally:
+        fresh.subprocess.run = real_run
+    check("resolver: an empty store name counts as a failure", name is None and src_root in getattr(fresh, "_failed", {}))
+    getattr(fresh, "_failed", {}).clear()
+
+    # --- resolver failure: no `node` on PATH must not fall back to the encoded dir name ---
+    work = os.path.join(root, "work-demo")
+    os.makedirs(work)
+    os.makedirs(os.path.join(src_root, "-old-encoded-name"))
+    with open(os.path.join(src_root, "-old-encoded-name", "s.jsonl"), "w", encoding="utf-8") as f:
+        for i, (role, text) in enumerate(msgs):
+            f.write(json.dumps({"type": role, "cwd": work, "message": {"role": role, "content": text},
+                                "timestamp": f"{yesterday}T1{i}:00:00+00:00"}) + "\n")
+    os.makedirs(os.path.join(src_root, "-no-cwd-still-written"))
+    with open(os.path.join(src_root, "-no-cwd-still-written", "s.jsonl"), "w", encoding="utf-8") as f:
+        for i, (role, text) in enumerate(msgs):
+            f.write(json.dumps({"type": role, "message": {"role": role, "content": text},
+                                "timestamp": f"{yesterday}T1{i}:00:00+00:00"}) + "\n")
+    fresh.CLAUDE_ROOT, fresh.ROOT = src_root, dst_root
+    fresh.CODEX_SESSIONS = os.path.join(root, "codex-only")
+    os.makedirs(fresh.CODEX_SESSIONS)
+    codex_cwd = os.path.join(root, "codex-demo")
+    os.makedirs(codex_cwd)
+    with open(os.path.join(fresh.CODEX_SESSIONS, "rollout-y.jsonl"), "w", encoding="utf-8") as fh:
+        fh.write(json.dumps({"type": "session_meta", "payload": {"cwd": codex_cwd}}) + "\n")
+        fh.write(json.dumps({"timestamp": f"{yesterday}T09:00:01.000Z", "type": "event_msg",
+                             "payload": {"type": "user_message", "message": "codex question"}}) + "\n")
+    fresh._store_cache.clear()
+    real_path, os.environ["PATH"] = os.environ["PATH"], os.path.join(root, "empty-bin")
+    code = 0
+    try:
+        fresh.main()
+    except SystemExit as e:
+        code = e.code
+    finally:
+        os.environ["PATH"] = real_path
+    check("no node: exits 1, so distill.sh raises its alert", code == 1, repr(code))
+    check("no node: the old encoded store is not created",
+          not os.path.exists(os.path.join(dst_root, "-old-encoded-name")))
+    check("no node: a skipped Codex session is reported too", codex_cwd in getattr(fresh, "_failed", {}))
+    check("no node: a dir that needs no resolver is still written",
+          os.path.exists(os.path.join(dst_root, "-no-cwd-still-written", "context", "transcripts", f"{yesterday}.md")))
+
 print("PASS" if not fails else f"FAILED: {len(fails)}")
 sys.exit(1 if fails else 0)

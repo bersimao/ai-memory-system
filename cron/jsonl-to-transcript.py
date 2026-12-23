@@ -127,6 +127,9 @@ def collect(project_dir):
 
 
 _store_cache = {}
+# cwd -> why the resolver failed. A failure is not "no store": falling back to the encoded dir name
+# recreated renamed private stores when a systemd unit had no `node` on its PATH (2026-12-23).
+_failed = {}
 
 
 def resolve_store(cwd):
@@ -148,10 +151,13 @@ def resolve_store(cwd):
             # (` (path)`, ` (remote ...)`), and basename() kept it, so 33 `<store> (path)` dirs appeared.
             r = subprocess.run(["node", STORE_RESOLVER, "--json", "--resolve", cwd],
                                capture_output=True, text=True, timeout=20)
-            if r.returncode == 0:
-                out = os.path.basename(json.loads(r.stdout)["dir"]) or None
-        except Exception:
-            out = None
+            if r.returncode != 0:
+                raise RuntimeError((r.stderr or "").strip()[:200] or f"exit {r.returncode}")
+            out = os.path.basename(json.loads(r.stdout)["dir"]) or None
+            if not out:
+                raise RuntimeError("resolver returned no store name")
+        except Exception as e:
+            _failed[cwd] = f"{type(e).__name__}: {e}"
     _store_cache[cwd] = out
     return out
 
@@ -229,7 +235,10 @@ def main():
         # layout) it named a new store. Resolve the recorded cwd like the hooks do (anchor,
         # pins, git-remote registry); the dir name is only the fallback when there is no cwd.
         cwd = dir_cwd(src)
-        pd = os.path.join(ROOT, (resolve_store(cwd) if cwd else None) or os.path.basename(src))
+        name = resolve_store(cwd) if cwd else None
+        if cwd in _failed:  # never guess the store: skip it, main() reports it and exits 1
+            continue
+        pd = os.path.join(ROOT, name or os.path.basename(src))
         for day, entries in collect(src).items():
             merged[pd][day].extend(entries)
     for store, by_day in collect_codex().items():
@@ -287,6 +296,10 @@ def main():
                     f.write(new_text)
             written += 1
     print(f"\n{'would write' if dry else 'wrote'}: {written}   already had a transcript: {skipped}")
+    if _failed:
+        for cwd, why in sorted(_failed.items()):
+            print(f"store not resolved, sessions skipped: {cwd}  ({why})", file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":
