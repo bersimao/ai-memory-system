@@ -67,6 +67,9 @@ landed on `main`. Commit hashes are from this repo.
 - `cron/` is repo-native: the timers run it from the repo checkout, so `sync-release.sh` lists
   it in `REPO_NATIVE` and scans it but no longer copies it from the install. `--check` reports a
   missing one as `MISSING in repo`.
+- The `memory-write` skill says to create the text file with the harness's file-writing tool, not a
+  shell heredoc: a deny rule such as `Bash(ssh *)` can match a command example inside the note and
+  block the save.
 - `memory-maintain.py` alerts through `$AI_ALERT_SH` when set, else its own `cron/alert.sh`.
 - The weekly check lists the last 7 days of `state/corrections.jsonl` in its report (`corrections_7d`).
   The hook that writes that file does not ship; without it the section stays empty.
