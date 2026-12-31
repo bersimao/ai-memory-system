@@ -23,7 +23,9 @@ Resolve the project using `node ~/.claude/hooks/project-store.js --json --resolv
 Read the existing target and check duplicates, with `mem search` too: it covers
 `MEMORY-COLD.md`, which the index no longer shows. Do not store credentials or secrets.
 
-Put additions in a temporary file, then:
+Put additions in a temporary file with the harness's file-writing tool, not a shell heredoc:
+permission rules and hooks can match command examples inside the text (`ssh`, `git commit -m`).
+Keep such examples out of `--reason` too. Then:
 
 ```bash
 ~/.claude/scripts/mem prepare RELATIVE_PATH --text-file /tmp/addition.md --operation append --reason "why" > /tmp/memory-proposal.json
